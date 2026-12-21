@@ -1,11 +1,21 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -15,6 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,9 +39,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,6 +59,13 @@ import com.example.ui.theme.PrimaryCrimson
 import com.example.ui.theme.SurfaceBase
 import com.example.ui.theme.SurfaceContainer
 import com.example.ui.theme.SurfaceContainerHighest
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 @Composable
 fun BotAvatar(
@@ -45,15 +75,156 @@ fun BotAvatar(
     size: Dp = 44.dp,
     tiltInPicker: Boolean = false,
     showSelectionRing: Boolean = false,
-    eyeStyleArch: Boolean = false
+    eyeStyleArch: Boolean = false,
+    animated: Boolean = true,
+    interactive: Boolean = false,
+    isThinking: Boolean = false,
+    externalReactionTrigger: Int = 0,
+    onAvatarTap: (() -> Unit)? = null
 ) {
     val fillColor = Color(accentHex)
     if (shape == BotAvatarShape.GROUP_CLUSTER) {
-        GroupClusterAvatar(size = size, modifier = modifier)
+        GroupClusterAvatar(
+            size = size,
+            animated = animated,
+            isThinking = isThinking,
+            externalReactionTrigger = externalReactionTrigger,
+            modifier = modifier
+        )
         return
     }
 
-    val angle = if (tiltInPicker) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    // Deterministic per-bot phase offset so avatars feel unique rather than moving in unison
+    val seed = remember(shape, accentHex) {
+        val raw = (shape.ordinal * 37 + (accentHex xor (accentHex ushr 32)).toInt())
+        (abs(raw) % 1000) / 1000f
+    }
+
+    // Continuous idle breathing, bobbing, tilt & eye glancing
+    val idleClock = if (animated) {
+        val transition = rememberInfiniteTransition(label = "bot_avatar_idle")
+        val phase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (isThinking) 1700 else 3600,
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bot_idle_phase"
+        )
+        val slowPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (isThinking) 2400 else 5200,
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bot_slow_phase"
+        )
+        val aura by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bot_aura_pulse"
+        )
+        Triple(phase + seed * (2.0 * PI).toFloat(), slowPhase + seed * 4.2f, aura)
+    } else {
+        Triple(0f, 0f, 0f)
+    }
+
+    // Natural periodic blink
+    val blinkAnim = remember { Animatable(1f) }
+    LaunchedEffect(animated, seed) {
+        if (!animated) {
+            blinkAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        delay((1400L + (seed * 2400L).toLong()))
+        while (true) {
+            blinkAnim.animateTo(0.08f, animationSpec = tween(durationMillis = 80))
+            blinkAnim.animateTo(1f, animationSpec = tween(durationMillis = 110))
+            val pauseMs = 3100L + ((seed * 2100f).toLong() % 2300L)
+            delay(pauseMs)
+        }
+    }
+
+    // Interactive spring physics (squash/stretch, wiggle, finger eye tracking, happy arch smile & ripple)
+    val pressScaleX = remember { Animatable(1f) }
+    val pressScaleY = remember { Animatable(1f) }
+    val wiggleDeg = remember { Animatable(0f) }
+    val touchEyeX = remember { Animatable(0f) }
+    val touchEyeY = remember { Animatable(0f) }
+    val dragTiltDeg = remember { Animatable(0f) }
+    val rippleProgress = remember { Animatable(1f) }
+    var isHappyReacting by remember { mutableStateOf(false) }
+
+    // Plays joyful bounce + wiggle + brief happy eyes + expanding ring ripple
+    fun triggerReactionBurst() {
+        scope.launch {
+            launch {
+                pressScaleX.snapTo(0.86f)
+                pressScaleX.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+            launch {
+                pressScaleY.snapTo(1.20f)
+                pressScaleY.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+            launch {
+                wiggleDeg.snapTo(0f)
+                wiggleDeg.animateTo(15f, animationSpec = tween(75))
+                wiggleDeg.animateTo(-13f, animationSpec = tween(95))
+                wiggleDeg.animateTo(8f, animationSpec = tween(90))
+                wiggleDeg.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessLow
+                    )
+                )
+            }
+            launch {
+                rippleProgress.snapTo(0f)
+                rippleProgress.animateTo(1f, animationSpec = tween(durationMillis = 520))
+            }
+            launch {
+                isHappyReacting = true
+                delay(1050L)
+                isHappyReacting = false
+            }
+        }
+    }
+
+    LaunchedEffect(externalReactionTrigger) {
+        if (externalReactionTrigger > 0) {
+            triggerReactionBurst()
+        }
+    }
+
+    val baseAngle = if (tiltInPicker) {
         when (shape) {
             BotAvatarShape.CIRCLE -> -10f
             BotAvatarShape.BEAN -> -16f
@@ -74,49 +245,199 @@ fun BotAvatar(
         0f
     }
 
-    Canvas(modifier = modifier.size(size)) {
-        val scale = if (showSelectionRing) 0.78f else 0.92f
-        val ringColor = fillColor
-        rotate(degrees = angle) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val path = buildAvatarPath(shape = shape, width = w * scale, height = h * scale)
-            path.translate(Offset(cx - (w * scale) / 2f, cy - (h * scale) / 2f))
+    val interactionModifier = if (interactive) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startPos = down.position
+                var maxTravel = 0f
+                val radius = (this.size.width.coerceAtLeast(1)) / 2f
 
-            if (showSelectionRing) {
-                val outerPath = buildAvatarPath(shape = shape, width = w * 0.94f, height = h * 0.94f)
-                outerPath.translate(Offset(cx - (w * 0.94f) / 2f, cy - (h * 0.94f) / 2f))
-                drawPath(
-                    path = outerPath,
-                    color = ringColor,
-                    style = Stroke(width = w * 0.055f)
-                )
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch {
+                    pressScaleX.animateTo(1.14f, spring(stiffness = Spring.StiffnessMedium))
+                }
+                scope.launch {
+                    pressScaleY.animateTo(0.86f, spring(stiffness = Spring.StiffnessMedium))
+                }
+
+                // Track finger position so eyes look directly where the user touches/drags
+                val initialDx = ((down.position.x - radius) / radius).coerceIn(-1f, 1f)
+                val initialDy = ((down.position.y - radius) / radius).coerceIn(-1f, 1f)
+                scope.launch { touchEyeX.snapTo(initialDx * 0.14f) }
+                scope.launch { touchEyeY.snapTo(initialDy * 0.10f) }
+                scope.launch { dragTiltDeg.snapTo(initialDx * 14f) }
+
+                do {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val dist = hypot(
+                        change.position.x - startPos.x,
+                        change.position.y - startPos.y
+                    )
+                    if (dist > maxTravel) maxTravel = dist
+
+                    val nx = ((change.position.x - radius) / radius).coerceIn(-1.2f, 1.2f)
+                    val ny = ((change.position.y - radius) / radius).coerceIn(-1.2f, 1.2f)
+                    scope.launch { touchEyeX.snapTo(nx.coerceIn(-1f, 1f) * 0.16f) }
+                    scope.launch { touchEyeY.snapTo(ny.coerceIn(-1f, 1f) * 0.12f) }
+                    scope.launch { dragTiltDeg.snapTo(nx.coerceIn(-1f, 1f) * 16f) }
+
+                    if (change.pressed) {
+                        change.consume()
+                    }
+                } while (event.changes.any { it.pressed })
+
+                // Release: return eyes & tilt smoothly, trigger pop reaction if tapped
+                scope.launch {
+                    touchEyeX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+                scope.launch {
+                    touchEyeY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+                scope.launch {
+                    dragTiltDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+
+                if (maxTravel < viewConfiguration.touchSlop * 2.5f) {
+                    triggerReactionBurst()
+                    onAvatarTap?.invoke()
+                } else {
+                    scope.launch {
+                        pressScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                    }
+                    scope.launch {
+                        pressScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                    }
+                }
             }
+        }
+    } else {
+        Modifier
+    }
 
-            drawPath(path = path, color = fillColor)
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .then(interactionModifier)
+    ) {
+        val (phase, slowPhase, auraPulse) = idleClock
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val bodyScaleBase = if (showSelectionRing) 0.76f else 0.88f
 
-            val eyeYOffset = when (shape) {
-                BotAvatarShape.DROPLET, BotAvatarShape.TRIANGLE -> 0.08f
-                BotAvatarShape.BELL, BotAvatarShape.GHOST -> 0.05f
-                BotAvatarShape.CLOUD -> 0.04f
-                else -> 0.0f
-            } * scale
+        val breath = if (animated) {
+            1f + sin(phase) * (if (isThinking) 0.048f else 0.028f)
+        } else 1f
+        val bobY = if (animated) {
+            -sin(phase) * h * (if (isThinking) 0.052f else 0.032f)
+        } else 0f
+        val idleTilt = if (animated) {
+            sin(slowPhase) * (if (isThinking) 9.5f else 4.6f)
+        } else 0f
+        val idleEyeX = if (animated) {
+            if (isThinking) sin(phase * 1.3f) * 0.085f else sin(slowPhase + 0.6f) * 0.042f
+        } else 0f
+        val idleEyeY = if (animated) {
+            -sin(phase + 0.4f) * (if (isThinking) 0.038f else 0.024f)
+        } else 0f
 
-            if (eyeStyleArch) {
-                drawArchEyes(
-                    eyeWidthRatio = 0.24f * scale,
-                    eyeHeightRatio = 0.16f * scale,
-                    eyeYOffsetRatio = eyeYOffset
-                )
-            } else {
-                drawPillEyes(
-                    eyeWidthRatio = 0.12f * scale,
-                    eyeHeightRatio = 0.26f * scale,
-                    eyeYOffsetRatio = eyeYOffset,
-                    gapRatio = 0.11f * scale
-                )
+        // Thinking aura pulse ring
+        if (animated && isThinking) {
+            val r = (w * 0.44f) + auraPulse * (w * 0.16f)
+            val alpha = (1f - auraPulse) * 0.45f
+            drawCircle(
+                color = fillColor.copy(alpha = alpha),
+                radius = r,
+                center = Offset(cx, cy),
+                style = Stroke(width = (w * 0.045f).coerceAtLeast(1.5f))
+            )
+        }
+
+        // Tap / bounce expanding ring ripple
+        val rp = rippleProgress.value
+        if (rp < 0.99f) {
+            val r = (w * 0.36f) + rp * (w * 0.24f)
+            val alpha = (1f - rp) * 0.65f
+            drawCircle(
+                color = fillColor.copy(alpha = alpha),
+                radius = r,
+                center = Offset(cx, cy),
+                style = Stroke(width = (w * 0.05f).coerceAtLeast(1.5f))
+            )
+        }
+
+        val totalAngle = baseAngle + idleTilt + wiggleDeg.value + dragTiltDeg.value
+        val sx = breath * pressScaleX.value
+        val sy = breath * pressScaleY.value
+
+        translate(left = touchEyeX.value * w * 0.22f, top = bobY + touchEyeY.value * h * 0.18f) {
+            scale(scaleX = sx, scaleY = sy, pivot = Offset(cx, cy)) {
+                rotate(degrees = totalAngle, pivot = Offset(cx, cy)) {
+                    val path = buildAvatarPath(
+                        shape = shape,
+                        width = w * bodyScaleBase,
+                        height = h * bodyScaleBase
+                    )
+                    path.translate(
+                        Offset(
+                            cx - (w * bodyScaleBase) / 2f,
+                            cy - (h * bodyScaleBase) / 2f
+                        )
+                    )
+
+                    if (showSelectionRing) {
+                        val outerPath = buildAvatarPath(
+                            shape = shape,
+                            width = w * 0.94f,
+                            height = h * 0.94f
+                        )
+                        outerPath.translate(
+                            Offset(cx - (w * 0.94f) / 2f, cy - (h * 0.94f) / 2f)
+                        )
+                        drawPath(
+                            path = outerPath,
+                            color = fillColor,
+                            style = Stroke(width = w * 0.055f)
+                        )
+                    }
+
+                    drawPath(path = path, color = fillColor)
+
+                    val eyeYOffset = when (shape) {
+                        BotAvatarShape.DROPLET, BotAvatarShape.TRIANGLE -> 0.08f
+                        BotAvatarShape.BELL, BotAvatarShape.GHOST -> 0.05f
+                        BotAvatarShape.CLOUD -> 0.04f
+                        else -> 0.0f
+                    } * bodyScaleBase
+
+                    val combinedEyeX = (idleEyeX + touchEyeX.value) * bodyScaleBase
+                    val combinedEyeY = eyeYOffset + (idleEyeY + touchEyeY.value) * bodyScaleBase
+                    val useHappyArch = eyeStyleArch || isHappyReacting
+
+                    clipPath(path = path) {
+                        if (useHappyArch) {
+                            drawArchEyes(
+                                eyeWidthRatio = 0.24f * bodyScaleBase,
+                                eyeHeightRatio = 0.16f * bodyScaleBase * blinkAnim.value.coerceAtLeast(0.25f),
+                                eyeYOffsetRatio = combinedEyeY,
+                                eyeXOffsetRatio = combinedEyeX,
+                                eyeStrokeScale = bodyScaleBase
+                            )
+                        } else {
+                            drawPillEyes(
+                                eyeWidthRatio = 0.12f * bodyScaleBase,
+                                eyeHeightRatio = 0.26f * bodyScaleBase,
+                                eyeYOffsetRatio = combinedEyeY,
+                                eyeXOffsetRatio = combinedEyeX,
+                                gapRatio = 0.11f * bodyScaleBase,
+                                eyeOpenness = blinkAnim.value
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -218,8 +539,8 @@ internal fun buildAvatarPath(shape: BotAvatarShape, width: Float, height: Float)
                 for (i in 0 until lobes * 2) {
                     val angle = i * step - (Math.PI / 2.0).toFloat()
                     val r = if (i % 2 == 0) outerR else innerR
-                    val x = cx + kotlin.math.cos(angle) * r
-                    val y = cy + kotlin.math.sin(angle) * r
+                    val x = cx + cos(angle) * r
+                    val y = cy + sin(angle) * r
                     if (i == 0) {
                         moveTo(x, y)
                     } else {
@@ -227,8 +548,8 @@ internal fun buildAvatarPath(shape: BotAvatarShape, width: Float, height: Float)
                         val midAngle = (prevAngle + angle) / 2f
                         val ctrlR = outerR * 1.05f
                         quadraticTo(
-                            cx + kotlin.math.cos(midAngle) * ctrlR,
-                            cy + kotlin.math.sin(midAngle) * ctrlR,
+                            cx + cos(midAngle) * ctrlR,
+                            cy + sin(midAngle) * ctrlR,
                             x,
                             y
                         )
@@ -268,17 +589,17 @@ internal fun buildAvatarPath(shape: BotAvatarShape, width: Float, height: Float)
                     val r = if (i % 2 == 0) outerR else innerR
                     val nextAngle = (i + 1) * step - (Math.PI / 2.0).toFloat()
                     val midAngle = (angle + nextAngle) / 2f
-                    val x = cx + kotlin.math.cos(angle) * r
-                    val y = cy + kotlin.math.sin(angle) * r
+                    val x = cx + cos(angle) * r
+                    val y = cy + sin(angle) * r
                     if (i == 0) {
                         moveTo(x, y)
                     }
                     val nextR = if ((i + 1) % 2 == 0) outerR else innerR
-                    val nx = cx + kotlin.math.cos(nextAngle) * nextR
-                    val ny = cy + kotlin.math.sin(nextAngle) * nextR
+                    val nx = cx + cos(nextAngle) * nextR
+                    val ny = cy + sin(nextAngle) * nextR
                     quadraticTo(
-                        cx + kotlin.math.cos(midAngle) * ((outerR + innerR) * 0.54f),
-                        cy + kotlin.math.sin(midAngle) * ((outerR + innerR) * 0.54f),
+                        cx + cos(midAngle) * ((outerR + innerR) * 0.54f),
+                        cy + sin(midAngle) * ((outerR + innerR) * 0.54f),
                         nx,
                         ny
                     )
@@ -294,9 +615,12 @@ internal fun buildAvatarPath(shape: BotAvatarShape, width: Float, height: Float)
                 val step = (Math.PI * 2.0 / sides).toFloat()
                 val pts = (0 until sides).map { i ->
                     val a = i * step - (Math.PI / 6.0).toFloat()
-                    Offset(cx + kotlin.math.cos(a) * r, cy + kotlin.math.sin(a) * r)
+                    Offset(cx + cos(a) * r, cy + sin(a) * r)
                 }
-                val startMid = Offset((pts.last().x + pts.first().x) / 2f, (pts.last().y + pts.first().y) / 2f)
+                val startMid = Offset(
+                    (pts.last().x + pts.first().x) / 2f,
+                    (pts.last().y + pts.first().y) / 2f
+                )
                 moveTo(startMid.x, startMid.y)
                 for (i in pts.indices) {
                     val curr = pts[i]
@@ -317,16 +641,21 @@ private fun DrawScope.drawPillEyes(
     eyeWidthRatio: Float,
     eyeHeightRatio: Float,
     eyeYOffsetRatio: Float,
-    gapRatio: Float = 0.13f
+    eyeXOffsetRatio: Float = 0f,
+    gapRatio: Float = 0.13f,
+    eyeOpenness: Float = 1f
 ) {
     val w = size.width
     val h = size.height
     val eyeW = w * eyeWidthRatio
-    val eyeH = h * eyeHeightRatio
+    val fullEyeH = h * eyeHeightRatio
+    val eyeH = (fullEyeH * eyeOpenness).coerceAtLeast(eyeW * 0.28f)
     val gap = w * gapRatio
-    val topY = (h - eyeH) / 2f + h * eyeYOffsetRatio
-    val leftX = w / 2f - gap / 2f - eyeW
-    val rightX = w / 2f + gap / 2f
+    val centerY = h / 2f + h * eyeYOffsetRatio
+    val topY = centerY - eyeH / 2f
+    val centerX = w / 2f + w * eyeXOffsetRatio
+    val leftX = centerX - gap / 2f - eyeW
+    val rightX = centerX + gap / 2f
     val r = eyeW / 2f
 
     drawRoundRect(
@@ -373,7 +702,7 @@ internal fun DrawScope.drawArchEyes(
     }
     val eyeStroke = Stroke(
         width = strokeW,
-        cap = androidx.compose.ui.graphics.StrokeCap.Round
+        cap = StrokeCap.Round
     )
     drawPath(path = leftPath, color = SurfaceBase, style = eyeStroke)
     drawPath(path = rightPath, color = SurfaceBase, style = eyeStroke)
@@ -382,6 +711,9 @@ internal fun DrawScope.drawArchEyes(
 @Composable
 private fun GroupClusterAvatar(
     size: Dp,
+    animated: Boolean,
+    isThinking: Boolean,
+    externalReactionTrigger: Int,
     modifier: Modifier = Modifier
 ) {
     val primarySize = size * 0.58f
@@ -390,13 +722,14 @@ private fun GroupClusterAvatar(
         modifier = modifier.size(width = size + 4.dp, height = size),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Top Crimson Grok mini avatar
         BotAvatar(
             shape = BotAvatarShape.CIRCLE,
             accentHex = 0xFFFF3B4E,
-            size = primarySize
+            size = primarySize,
+            animated = animated,
+            isThinking = isThinking,
+            externalReactionTrigger = externalReactionTrigger
         )
-        // Bottom row: Orange Chief + "+2" badge
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -413,7 +746,10 @@ private fun GroupClusterAvatar(
                 BotAvatar(
                     shape = BotAvatarShape.ROUNDED_SQUARE,
                     accentHex = 0xFFFF7A1A,
-                    size = miniSize
+                    size = miniSize,
+                    animated = animated,
+                    isThinking = isThinking,
+                    externalReactionTrigger = externalReactionTrigger
                 )
             }
             Box(
@@ -447,6 +783,7 @@ fun HeaderAvatarStack(
             shape = shape,
             accentHex = accentHex,
             size = 22.dp,
+            animated = true,
             modifier = modifier
         )
     } else {

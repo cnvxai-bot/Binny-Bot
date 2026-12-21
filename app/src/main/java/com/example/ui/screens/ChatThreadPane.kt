@@ -28,27 +28,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,28 +61,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.apk.ApkInspectorService
 import com.example.domain.model.ApkInspectionReport
-import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotThread
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.MessageSenderType
-import com.example.ui.components.HeaderAvatarStack
+import com.example.ui.components.BotAvatar
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.viewmodel.AiStreamState
@@ -89,6 +98,8 @@ import com.example.ui.viewmodel.AiStreamState
 fun ChatThreadPane(
     activeThread: BotThread?,
     activeEngineLabel: String,
+    activeEndpointDisplayUrl: String,
+    activeEndpointIsCustom: Boolean,
     messages: List<ChatMessage>,
     aiState: AiStreamState,
     isTriageRunning: Boolean,
@@ -99,6 +110,7 @@ fun ChatThreadPane(
     isSplitLayout: Boolean,
     onToggleFocusMode: (Boolean) -> Unit,
     onOpenMobileMenu: () -> Unit,
+    onOpenBotProfile: () -> Unit,
     onOpenCrewOverview: () -> Unit,
     onOpenComputer: () -> Unit,
     onOpenSpawnedBot: (String) -> Unit,
@@ -107,6 +119,7 @@ fun ChatThreadPane(
     onClearAttachment: () -> Unit,
     onClearAttachedApk: () -> Unit,
     onRunTriage: () -> Unit,
+    onClearThread: () -> Unit,
     onSendMessage: (String) -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
@@ -125,126 +138,217 @@ fun ChatThreadPane(
         }
     }
 
+    val workspaceColors = LocalWorkspaceColors.current
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var headerBounceCount by remember { mutableStateOf(0) }
+    val isBotThinking = aiState is AiStreamState.Loading || streamingState != null
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .imePadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Header Bar
+        // Top Header Bar (matches Screenshot 1 & 2 right pane)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!isSplitLayout && !isFocusMode) {
-                    IconButton(
-                        onClick = onOpenMobileMenu,
-                        modifier = Modifier.testTag("header_menu_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Menu,
-                            contentDescription = stringResource(R.string.cd_open_menu),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+            // Left: Sidebar Toggle Circle + Inline Tilted Avatar + Title + "Hauptchat · 1" Pill
+            IconButton(
+                onClick = {
+                    if (isSplitLayout) {
+                        onToggleFocusMode(!isFocusMode)
+                    } else if (isFocusMode) {
+                        onToggleFocusMode(false)
+                    } else {
+                        onOpenMobileMenu()
                     }
-                }
-                if (isFocusMode) {
-                    IconButton(
-                        onClick = { onToggleFocusMode(false) },
-                        modifier = Modifier.testTag("header_exit_focus_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CloseFullscreen,
-                            contentDescription = stringResource(R.string.cd_exit_focus_mode),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                } else if (!isSplitLayout) {
-                    IconButton(
-                        onClick = { onToggleFocusMode(true) },
-                        modifier = Modifier.testTag("header_enter_focus_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.OpenInFull,
-                            contentDescription = stringResource(R.string.cd_open_focus_mode),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Center Pill: Active Bot / Group Title + Engine Subtitle
-            Surface(
-                onClick = onOpenCrewOverview,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .widthIn(max = 280.dp)
-                    .testTag("header_active_thread_pill")
+                },
+                modifier = Modifier.testTag("header_sidebar_toggle_button")
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(workspaceColors.controlSurface)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (activeThread != null) {
-                        HeaderAvatarStack(
-                            isGroup = activeThread.isGroup,
-                            shape = activeThread.avatarShape,
-                            accentHex = activeThread.accentHex
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = activeThread?.title ?: "Workspace",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = activeEngineLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // Right Header Slot: Live Computer & Settings
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onOpenComputer,
-                    modifier = Modifier.testTag("header_computer_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Terminal,
-                        contentDescription = stringResource(R.string.cd_open_computer),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    SidebarToggleIcon(
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("header_settings_button")
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        headerBounceCount++
+                        onOpenBotProfile()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("header_active_thread_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                if (activeThread != null) {
+                    BotAvatar(
+                        shape = activeThread.avatarShape,
+                        accentHex = activeThread.accentHex,
+                        size = 26.dp,
+                        tiltInPicker = true,
+                        animated = true,
+                        isThinking = isBotThinking,
+                        externalReactionTrigger = headerBounceCount
+                    )
+                }
+                Text(
+                    text = activeThread?.title ?: "Workspace",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = workspaceColors.controlSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.widthIn(max = 116.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.header_main_chat_badge, 1),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Right: Circular Bordered Monitor & Overflow Menu Buttons
+            IconButton(
+                onClick = onOpenComputer,
+                modifier = Modifier.testTag("header_computer_button")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(workspaceColors.controlSurface)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = stringResource(R.string.cd_open_settings),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        imageVector = Icons.Outlined.DesktopWindows,
+                        contentDescription = stringResource(R.string.cd_open_computer),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Box {
+                IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier.testTag("header_more_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(workspaceColors.controlSurface)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreHoriz,
+                            contentDescription = stringResource(R.string.cd_more_chat_options),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_bot_profile)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenBotProfile()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_live_computer)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenComputer()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_settings)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenSettings()
+                        },
+                        modifier = Modifier.testTag("header_settings_button")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_browse_team_bots)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            onOpenCrewOverview()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_structured_triage)) },
+                        enabled = !isTriageRunning && aiState !is AiStreamState.Loading,
+                        onClick = {
+                            showOverflowMenu = false
+                            onRunTriage()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.menu_clear_thread),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onClearThread()
+                        }
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+        )
 
         // Message Stream Container (Constrained to 768.dp in Focus Mode)
         val contentMaxWidth = if (isFocusMode) 768.dp else 900.dp
@@ -254,13 +358,16 @@ fun ChatThreadPane(
                 .weight(1f)
                 .widthIn(max = contentMaxWidth)
                 .fillMaxWidth()
+                .padding(horizontal = 16.dp)
         ) {
             if (messages.isEmpty() && aiState is AiStreamState.Idle) {
                 EmptyThreadState(
                     thread = activeThread,
-                    onQuickPrompt = { prompt ->
-                        inputText = prompt
-                    },
+                    endpointDisplayUrl = activeEndpointDisplayUrl,
+                    isCustomEndpoint = activeEndpointIsCustom,
+                    engineLabel = activeEngineLabel,
+                    isThinking = isBotThinking,
+                    onEndpointClick = onOpenSettings,
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else {
@@ -468,129 +575,134 @@ fun ChatThreadPane(
             }
         }
 
-        // Bottom Composer Pill
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        // Bottom Composer Row: Standalone Circular "+" + Pill Input ("Ask <BotName>") with embedded Send arrow
+        Row(
             modifier = Modifier
                 .widthIn(max = contentMaxWidth)
                 .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            IconButton(
+                onClick = onOpenAttachmentSheet,
+                modifier = Modifier.testTag("composer_attach_button")
             ) {
-                IconButton(
-                    onClick = onOpenAttachmentSheet,
+                Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .testTag("composer_attach_button")
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(workspaceColors.composerSurface)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
                         contentDescription = stringResource(R.string.cd_attach_context),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
+            }
 
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
+            Surface(
+                shape = CircleShape,
+                color = workspaceColors.composerSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (inputText.isEmpty()) {
-                        Text(
-                            text = stringResource(
-                                R.string.composer_placeholder,
-                                activeThread?.title ?: "workspace"
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) {
-                                    onSendMessage(inputText)
-                                    inputText = ""
-                                }
-                            }
-                        ),
-                        maxLines = 4,
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("composer_text_input")
-                    )
-                }
-
-                IconButton(
-                    onClick = onRunTriage,
-                    enabled = !isTriageRunning && aiState !is AiStreamState.Loading,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("composer_triage_button")
-                ) {
-                    if (isTriageRunning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = stringResource(R.string.cd_analyze_structured),
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(19.dp)
+                            .weight(1f)
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (inputText.isEmpty()) {
+                            Text(
+                                text = stringResource(
+                                    R.string.composer_ask_placeholder,
+                                    activeThread?.title ?: "workspace"
+                                ),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    if (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) {
+                                        onSendMessage(inputText)
+                                        inputText = ""
+                                    }
+                                }
+                            ),
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_text_input")
                         )
                     }
-                }
 
-                val canSend = (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) &&
-                    aiState !is AiStreamState.Loading && !isInspectingApk
-                Surface(
-                    onClick = {
-                        if (canSend) {
-                            onSendMessage(inputText)
-                            inputText = ""
-                        }
-                    },
-                    enabled = canSend,
-                    shape = CircleShape,
-                    color = if (canSend) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("composer_send_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.ArrowUpward,
-                            contentDescription = stringResource(R.string.cd_send_message),
-                            tint = if (canSend) {
-                                MaterialTheme.colorScheme.onPrimary
+                    val canSend = (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) &&
+                        aiState !is AiStreamState.Loading && !isInspectingApk
+                    IconButton(
+                        onClick = {
+                            if (canSend) {
+                                onSendMessage(inputText)
+                                inputText = ""
+                            }
+                        },
+                        enabled = canSend,
+                        modifier = Modifier.testTag("composer_send_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (canSend) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isTriageRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(18.dp)
-                        )
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowUpward,
+                                    contentDescription = stringResource(R.string.cd_send_message),
+                                    tint = if (canSend) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -919,53 +1031,108 @@ private fun AiErrorBanner(
 @Composable
 private fun EmptyThreadState(
     thread: BotThread?,
-    onQuickPrompt: (String) -> Unit,
+    endpointDisplayUrl: String,
+    isCustomEndpoint: Boolean,
+    engineLabel: String,
+    isThinking: Boolean,
+    onEndpointClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val suggestion = when (thread?.id) {
-        "smali" -> "Parse this Smali invoke-virtual block and trace register v0"
-        "code-to-prompt" -> "Convert this obfuscated JNI check into a security audit prompt"
-        "pr-reviewer" -> "Review this native hook patch for race conditions"
-        "testbot" -> "Generate a Robolectric test for DEX header parsing"
-        else -> "Explain what freebuff CLI tooling does in a reverse engineering workflow"
-    }
-
+    val workspaceColors = LocalWorkspaceColors.current
     Column(
-        modifier = modifier.padding(24.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = stringResource(
-                R.string.no_messages_in_thread,
-                thread?.title ?: "workspace"
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Surface(
-            onClick = { onQuickPrompt(suggestion) },
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = suggestion,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+        if (thread != null) {
+            BotAvatar(
+                shape = thread.avatarShape,
+                accentHex = thread.accentHex,
+                size = 86.dp,
+                tiltInPicker = true,
+                animated = true,
+                interactive = true,
+                isThinking = isThinking,
+                modifier = Modifier.testTag("empty_state_hero_avatar")
+            )
+            Spacer(modifier = Modifier.height(2.dp))
         }
+        Text(
+            text = thread?.title ?: "Workspace",
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 22.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onEndpointClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("empty_state_endpoint_button"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.empty_endpoint_label),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = endpointDisplayUrl,
+                style = MonoCodeStyle.copy(fontSize = 13.5.sp),
+                color = workspaceColors.endpointText,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = if (isCustomEndpoint) {
+                    stringResource(R.string.empty_endpoint_custom_hint)
+                } else {
+                    stringResource(R.string.empty_endpoint_gemini_hint, engineLabel)
+                },
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarToggleIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.1f
+        val inset = strokeWidth / 2f
+        val rectW = size.width - strokeWidth
+        val rectH = size.height - strokeWidth
+        val corner = size.minDimension * 0.22f
+
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(inset, inset + rectH * 0.08f),
+            size = Size(rectW, rectH * 0.84f),
+            cornerRadius = CornerRadius(corner, corner),
+            style = Stroke(width = strokeWidth)
+        )
+        val dividerX = inset + rectW * 0.36f
+        drawLine(
+            color = tint,
+            start = Offset(dividerX, inset + rectH * 0.08f),
+            end = Offset(dividerX, inset + rectH * 0.92f),
+            strokeWidth = strokeWidth
+        )
     }
 }

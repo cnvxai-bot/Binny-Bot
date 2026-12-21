@@ -6,30 +6,43 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.BotAvatarShape
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 private const val MORPH_SAMPLES = 72
@@ -45,7 +58,8 @@ private val MorphOvershootEasing = CubicBezierEasing(0.22f, 1.28f, 0.36f, 1.0f)
  * 2. Pure featureless solid circle rapidly inflates (no eyes yet).
  * 3. Smooth vertex morph from circle into the target shape while clipped arch eyes turn in from
  *    the left edge with horizontal foreshortening (3D head-turn feel).
- * 4. Alive idle loop with gentle bobbing, head tilt, and subtle eye parallax.
+ * 4. Alive idle loop with gentle bobbing, head tilt, eye parallax, periodic blink,
+ *    and interactive finger eye-tracking, squash-pop bounce, wiggle, and ripple burst.
  */
 @Composable
 fun AnimatedBotPreview(
@@ -53,10 +67,14 @@ fun AnimatedBotPreview(
     accentHex: Long,
     triggerKey: Int,
     modifier: Modifier = Modifier,
-    size: Dp = 148.dp
+    size: Dp = 148.dp,
+    interactive: Boolean = true,
+    isThinking: Boolean = false,
+    onTap: (() -> Unit)? = null
 ) {
     val fillColor = Color(accentHex)
-    // Master timeline 0f -> 1f over ~980ms for phases 1..3
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val timeline = remember { Animatable(0f) }
 
     LaunchedEffect(triggerKey) {
@@ -76,7 +94,7 @@ fun AnimatedBotPreview(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            animation = tween(durationMillis = if (isThinking) 1800 else 3200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "bot_idle_phase"
@@ -85,38 +103,156 @@ fun AnimatedBotPreview(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4600, easing = LinearEasing),
+            animation = tween(durationMillis = if (isThinking) 2500 else 4600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "bot_tilt_phase"
     )
+    val auraPulse by idleTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "bot_preview_aura"
+    )
 
-    // Precompute normalized target path vertices (in 0..1 unit space) whenever shape changes
+    // Natural periodic blink in Phase 4
+    val blinkAnim = remember { Animatable(1f) }
+    LaunchedEffect(shape) {
+        delay(2200L)
+        while (true) {
+            blinkAnim.animateTo(0.22f, animationSpec = tween(80))
+            blinkAnim.animateTo(1f, animationSpec = tween(120))
+            delay(3700L)
+        }
+    }
+
+    // Interactive touch / drag / bounce states
+    val pressScaleX = remember { Animatable(1f) }
+    val pressScaleY = remember { Animatable(1f) }
+    val wiggleDeg = remember { Animatable(0f) }
+    val touchEyeX = remember { Animatable(0f) }
+    val touchEyeY = remember { Animatable(0f) }
+    val dragTiltDeg = remember { Animatable(0f) }
+    val rippleProgress = remember { Animatable(1f) }
+
+    val interactionModifier = if (interactive) {
+        Modifier.pointerInput(onTap) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startPos = down.position
+                var maxTravel = 0f
+                val radius = (this.size.width.coerceAtLeast(1)) / 2f
+
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch { pressScaleX.animateTo(1.12f, spring(stiffness = Spring.StiffnessMedium)) }
+                scope.launch { pressScaleY.animateTo(0.88f, spring(stiffness = Spring.StiffnessMedium)) }
+
+                val dx0 = ((down.position.x - radius) / radius).coerceIn(-1f, 1f)
+                val dy0 = ((down.position.y - radius) / radius).coerceIn(-1f, 1f)
+                scope.launch { touchEyeX.snapTo(dx0 * 0.14f) }
+                scope.launch { touchEyeY.snapTo(dy0 * 0.10f) }
+                scope.launch { dragTiltDeg.snapTo(dx0 * 14f) }
+
+                do {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val dist = hypot(change.position.x - startPos.x, change.position.y - startPos.y)
+                    if (dist > maxTravel) maxTravel = dist
+
+                    val nx = ((change.position.x - radius) / radius).coerceIn(-1f, 1f)
+                    val ny = ((change.position.y - radius) / radius).coerceIn(-1f, 1f)
+                    scope.launch { touchEyeX.snapTo(nx * 0.15f) }
+                    scope.launch { touchEyeY.snapTo(ny * 0.11f) }
+                    scope.launch { dragTiltDeg.snapTo(nx * 15f) }
+                    if (change.pressed) change.consume()
+                } while (event.changes.any { it.pressed })
+
+                scope.launch { touchEyeX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                scope.launch { touchEyeY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                scope.launch { dragTiltDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+
+                if (maxTravel < viewConfiguration.touchSlop * 2.5f) {
+                    scope.launch {
+                        launch {
+                            pressScaleX.snapTo(0.86f)
+                            pressScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                        }
+                        launch {
+                            pressScaleY.snapTo(1.18f)
+                            pressScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                        }
+                        launch {
+                            wiggleDeg.snapTo(0f)
+                            wiggleDeg.animateTo(14f, tween(70))
+                            wiggleDeg.animateTo(-12f, tween(90))
+                            wiggleDeg.animateTo(6f, tween(80))
+                            wiggleDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                        }
+                        launch {
+                            rippleProgress.snapTo(0f)
+                            rippleProgress.animateTo(1f, tween(520))
+                        }
+                    }
+                    onTap?.invoke()
+                } else {
+                    scope.launch { pressScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                    scope.launch { pressScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
     val unitTargetPoints = remember(shape) {
         sampleUnitShapePoints(shape = shape, sampleCount = MORPH_SAMPLES)
     }
     val morphedPath = remember { Path() }
 
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .then(interactionModifier)
+    ) {
         val t = timeline.value
         val boxMin = this.size.minDimension
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
-        // Body nominal size leaves room inside the Canvas for idle bob & tilt without clipping
         val bodyBox = boxMin * 0.78f
 
+        if (isThinking) {
+            val r = (boxMin * 0.38f) + auraPulse * (boxMin * 0.14f)
+            drawCircle(
+                color = fillColor.copy(alpha = (1f - auraPulse) * 0.42f),
+                radius = r,
+                center = Offset(cx, cy),
+                style = Stroke(width = (boxMin * 0.03f).coerceAtLeast(2f))
+            )
+        }
+
+        val rp = rippleProgress.value
+        if (rp < 0.99f) {
+            val r = (boxMin * 0.34f) + rp * (boxMin * 0.16f)
+            drawCircle(
+                color = fillColor.copy(alpha = (1f - rp) * 0.58f),
+                radius = r,
+                center = Offset(cx, cy),
+                style = Stroke(width = (boxMin * 0.035f).coerceAtLeast(2f))
+            )
+        }
+
         if (t < DOT_PHASE_END) {
-            // Phase 1: Small pulsing droplet + 3 closely orbiting satellite dots coalescing inward
             val p = (t / DOT_PHASE_END).coerceIn(0f, 1f)
             val pulse = 0.105f - 0.032f * sin(p * PI.toFloat())
             val centerRadius = bodyBox * pulse * (0.85f + 0.30f * p * p)
-
-            // Draw the 3 orbiting satellite dots swirling counter-clockwise & merging inward
             val envelope = sin(p * PI.toFloat()).coerceIn(0f, 1f)
             val orbitSpecs = listOf(
-                Triple(0.18f, 0.32f, 0.017f), // bottom-right tiny dot
-                Triple(2.55f, 1.05f, 0.022f), // left / top-left dot
-                Triple(4.45f, 1.80f, 0.014f)  // top-right / trailing dot
+                Triple(0.18f, 0.32f, 0.017f),
+                Triple(2.55f, 1.05f, 0.022f),
+                Triple(4.45f, 1.80f, 0.014f)
             )
             orbitSpecs.forEach { (startAngle, speedFactor, baseDotSize) ->
                 val angle = startAngle - p * PI.toFloat() * 2.15f * speedFactor
@@ -131,43 +267,30 @@ fun AnimatedBotPreview(
                     )
                 )
             }
-
-            // Center dot
-            drawCircle(
-                color = fillColor,
-                radius = centerRadius,
-                center = Offset(cx, cy)
-            )
+            drawCircle(color = fillColor, radius = centerRadius, center = Offset(cx, cy))
             return@Canvas
         }
 
         if (t < SPHERE_INFLATE_END) {
-            // Phase 2: Pure solid featureless circle rapidly inflates (no eyes yet!)
             val p = ((t - DOT_PHASE_END) / (SPHERE_INFLATE_END - DOT_PHASE_END)).coerceIn(0f, 1f)
             val eased = FastOutSlowInEasing.transform(p)
             val radius = bodyBox * (0.115f + eased * 0.255f)
-            drawCircle(
-                color = fillColor,
-                radius = radius,
-                center = Offset(cx, cy)
-            )
+            drawCircle(color = fillColor, radius = radius, center = Offset(cx, cy))
             return@Canvas
         }
 
-        // Phase 3 (morph + eyes turning in from left) smoothly blends into Phase 4 (alive idle)
         val rawMorphP = ((t - SPHERE_INFLATE_END) / (MORPH_SETTLE_END - SPHERE_INFLATE_END))
             .coerceIn(0f, 1f)
         val shapeMorph = FastOutSlowInEasing.transform((rawMorphP * 1.18f).coerceIn(0f, 1f))
         val bodyScale = 0.74f + 0.26f * MorphOvershootEasing.transform(rawMorphP)
 
-        // Blend idle motion gently in as Phase 3 completes so there is zero snap
         val idleWeight = ((rawMorphP - 0.55f) / 0.45f).coerceIn(0f, 1f)
         val bobY = (-sin(idlePhase) * bodyBox * 0.055f) * idleWeight
-        val tiltDeg = (sin(tiltPhase) * 9.5f + sin(idlePhase * 0.5f) * 3.0f) * idleWeight
-        val idleEyeX = (sin(tiltPhase + 0.5f) * 0.048f) * idleWeight
-        val idleEyeY = (-sin(idlePhase + 0.4f) * 0.036f) * idleWeight
+        val tiltDeg = (sin(tiltPhase) * 9.5f + sin(idlePhase * 0.5f) * 3.0f) * idleWeight +
+            wiggleDeg.value + dragTiltDeg.value
+        val idleEyeX = (sin(tiltPhase + 0.5f) * 0.048f) * idleWeight + touchEyeX.value
+        val idleEyeY = (-sin(idlePhase + 0.4f) * 0.036f) * idleWeight + touchEyeY.value
 
-        // Eyes rotate in from the far left edge, starting horizontally foreshortened
         val eyeTurn = FastOutSlowInEasing.transform((rawMorphP / 0.85f).coerceIn(0f, 1f))
         val eyeEnterOffsetX = -0.34f * (1f - eyeTurn)
         val eyeScaleX = 0.28f + 0.72f * eyeTurn
@@ -201,21 +324,22 @@ fun AnimatedBotPreview(
             else -> 0.0f
         } * shapeMorph
 
-        translate(left = 0f, top = bobY) {
-            rotate(degrees = tiltDeg, pivot = Offset(cx, cy)) {
-                drawPath(path = morphedPath, color = fillColor)
+        translate(left = touchEyeX.value * boxMin * 0.20f, top = bobY + touchEyeY.value * boxMin * 0.16f) {
+            scale(scaleX = pressScaleX.value, scaleY = pressScaleY.value, pivot = Offset(cx, cy)) {
+                rotate(degrees = tiltDeg, pivot = Offset(cx, cy)) {
+                    drawPath(path = morphedPath, color = fillColor)
 
-                // Clip arch eyes inside the morphed silhouette so they wrap naturally during turn-in
-                clipPath(path = morphedPath) {
-                    val eyeRatioScale = drawSize / boxMin
-                    drawArchEyes(
-                        eyeWidthRatio = 0.23f * eyeRatioScale,
-                        eyeHeightRatio = 0.165f * eyeRatioScale,
-                        eyeYOffsetRatio = (baseEyeYOffset + idleEyeY) * eyeRatioScale,
-                        eyeXOffsetRatio = (eyeEnterOffsetX + idleEyeX) * eyeRatioScale,
-                        eyeScaleX = eyeScaleX,
-                        eyeStrokeScale = eyeRatioScale
-                    )
+                    clipPath(path = morphedPath) {
+                        val eyeRatioScale = drawSize / boxMin
+                        drawArchEyes(
+                            eyeWidthRatio = 0.23f * eyeRatioScale,
+                            eyeHeightRatio = 0.165f * eyeRatioScale * blinkAnim.value,
+                            eyeYOffsetRatio = (baseEyeYOffset + idleEyeY) * eyeRatioScale,
+                            eyeXOffsetRatio = (eyeEnterOffsetX + idleEyeX) * eyeRatioScale,
+                            eyeScaleX = eyeScaleX,
+                            eyeStrokeScale = eyeRatioScale
+                        )
+                    }
                 }
             }
         }
@@ -242,6 +366,5 @@ private fun sampleUnitShapePoints(
         measure.getPosTan(dist, pos, null)
         rawPoints.add(Offset(pos[0] / 100f, pos[1] / 100f))
     }
-    // Sort by polar angle around center so vertex pairing with circle stays completely untwisted
     return rawPoints.sortedBy { pt -> atan2(pt.y - 0.5f, pt.x - 0.5f) }
 }

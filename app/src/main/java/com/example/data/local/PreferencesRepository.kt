@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.GeminiModelTier
 import kotlinx.coroutines.flow.Flow
@@ -19,7 +20,10 @@ data class WorkspacePreferences(
     val activeThreadId: String = "reverse-engineering",
     val isFocusMode: Boolean = false,
     val preferredModelTier: GeminiModelTier = GeminiModelTier.HYDROGEN_BALANCED,
-    val activeOpenAiEndpointId: String? = null
+    val activeOpenAiEndpointId: String? = null,
+    val mutedBotIds: Set<String> = emptySet(),
+    val customSections: Set<String> = emptySet(),
+    val expandedSections: Set<String> = emptySet()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -28,6 +32,9 @@ class PreferencesRepository(private val context: Context) {
         val IS_FOCUS_MODE = booleanPreferencesKey("is_focus_mode")
         val MODEL_TIER = stringPreferencesKey("preferred_model_tier")
         val ACTIVE_OPENAI_ENDPOINT_ID = stringPreferencesKey("active_openai_endpoint_id")
+        val MUTED_BOT_IDS = stringSetPreferencesKey("muted_bot_ids")
+        val CUSTOM_SECTIONS = stringSetPreferencesKey("custom_sidebar_sections")
+        val EXPANDED_SECTIONS = stringSetPreferencesKey("expanded_sidebar_sections")
     }
 
     val preferences: Flow<WorkspacePreferences> = context.workspacePrefsDataStore.data.map { prefs ->
@@ -38,7 +45,10 @@ class PreferencesRepository(private val context: Context) {
             activeThreadId = prefs[Keys.ACTIVE_THREAD_ID] ?: "reverse-engineering",
             isFocusMode = prefs[Keys.IS_FOCUS_MODE] ?: false,
             preferredModelTier = tier,
-            activeOpenAiEndpointId = prefs[Keys.ACTIVE_OPENAI_ENDPOINT_ID]?.takeIf { it.isNotBlank() }
+            activeOpenAiEndpointId = prefs[Keys.ACTIVE_OPENAI_ENDPOINT_ID]?.takeIf { it.isNotBlank() },
+            mutedBotIds = prefs[Keys.MUTED_BOT_IDS] ?: emptySet(),
+            customSections = prefs[Keys.CUSTOM_SECTIONS] ?: emptySet(),
+            expandedSections = prefs[Keys.EXPANDED_SECTIONS] ?: emptySet()
         )
     }
 
@@ -64,6 +74,49 @@ class PreferencesRepository(private val context: Context) {
             } else {
                 it[Keys.ACTIVE_OPENAI_ENDPOINT_ID] = endpointId
             }
+        }
+    }
+
+    suspend fun setBotNotificationsEnabled(threadId: String, enabled: Boolean) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.MUTED_BOT_IDS]?.toMutableSet() ?: mutableSetOf()
+            if (enabled) {
+                current.remove(threadId)
+            } else {
+                current.add(threadId)
+            }
+            prefs[Keys.MUTED_BOT_IDS] = current
+        }
+    }
+
+    suspend fun addCustomSection(name: String) {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) return
+        context.workspacePrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_SECTIONS]?.toMutableSet() ?: mutableSetOf()
+            current.add(cleaned)
+            prefs[Keys.CUSTOM_SECTIONS] = current
+        }
+    }
+
+    suspend fun deleteCustomSection(name: String) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_SECTIONS]?.toMutableSet() ?: mutableSetOf()
+            current.remove(name)
+            prefs[Keys.CUSTOM_SECTIONS] = current
+            val expanded = prefs[Keys.EXPANDED_SECTIONS]?.toMutableSet() ?: mutableSetOf()
+            expanded.remove(name)
+            prefs[Keys.EXPANDED_SECTIONS] = expanded
+        }
+    }
+
+    suspend fun toggleSectionExpanded(name: String) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.EXPANDED_SECTIONS]?.toMutableSet() ?: mutableSetOf()
+            if (!current.add(name)) {
+                current.remove(name)
+            }
+            prefs[Keys.EXPANDED_SECTIONS] = current
         }
     }
 }

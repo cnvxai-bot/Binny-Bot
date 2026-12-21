@@ -66,6 +66,30 @@ sealed interface AiStreamState {
     data class Error(val threadId: String, val message: String) : AiStreamState
 }
 
+data class HexEditorFileState(
+    val filePath: String,
+    val scope: FileScope,
+    val bytes: ByteArray,
+    val loadId: Long = System.currentTimeMillis()
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is HexEditorFileState) return false
+        return filePath == other.filePath &&
+            scope == other.scope &&
+            loadId == other.loadId &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = filePath.hashCode()
+        result = 31 * result + scope.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        result = 31 * result + loadId.hashCode()
+        return result
+    }
+}
+
 data class ComputerUiState(
     val terminalHistory: List<ShellCommandResult> = emptyList(),
     val isRunningCommand: Boolean = false,
@@ -73,6 +97,7 @@ data class ComputerUiState(
     val workspaceFiles: List<WorkspaceFileEntry> = emptyList(),
     val openFilePath: String? = null,
     val openFileContent: String = "",
+    val hexFile: HexEditorFileState? = null,
     val browserResult: BrowseResult? = null,
     val isBrowsing: Boolean = false,
     val browserError: String? = null
@@ -168,6 +193,8 @@ data class WorkspaceUiState(
     val activeOpenAiEndpointId: String? = null,
     val activeOpenAiEndpoint: EndpointConfig? = null,
     val activeEngineLabel: String = GeminiModelTier.HYDROGEN_BALANCED.displayName,
+    val activeEndpointDisplayUrl: String = "gemini://${GeminiModelTier.HYDROGEN_BALANCED.modelId}",
+    val activeEndpointIsCustom: Boolean = false,
     val aiState: AiStreamState = AiStreamState.Idle,
     val isTriageRunning: Boolean = false,
     val attachedImageBitmap: Bitmap? = null,
@@ -179,6 +206,9 @@ data class WorkspaceUiState(
     val activeMemories: List<BotMemory> = emptyList(),
     val toolLogs: List<ToolExecutionLog> = emptyList(),
     val computerState: ComputerUiState = ComputerUiState(),
+    val mutedBotIds: Set<String> = emptySet(),
+    val customSections: Set<String> = emptySet(),
+    val expandedSections: Set<String> = emptySet(),
     val endpointForm: EndpointFormState = EndpointFormState(),
     val activityFeed: List<WorkspaceActivityEvent> = emptyList()
 )
@@ -312,6 +342,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             core.prefs.preferredModelTier.displayName
         }
+        val endpointDisplayUrl = if (activeOpenAi != null) {
+            formatChatCompletionsDisplayUrl(activeOpenAi.baseUrl)
+        } else {
+            "gemini://${core.prefs.preferredModelTier.modelId}"
+        }
 
         WorkspaceUiState(
             isInitialized = core.seeded,
@@ -327,6 +362,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             activeOpenAiEndpointId = activeOpenAi?.id,
             activeOpenAiEndpoint = activeOpenAi,
             activeEngineLabel = engineLabel,
+            activeEndpointDisplayUrl = endpointDisplayUrl,
+            activeEndpointIsCustom = activeOpenAi != null,
             aiState = interactive.aiState,
             isTriageRunning = interactive.triageRunning,
             attachedImageBitmap = interactive.bitmap,
@@ -338,6 +375,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             activeMemories = extras.memories,
             toolLogs = extras.toolLogs,
             computerState = extras.computerState,
+            mutedBotIds = core.prefs.mutedBotIds,
+            customSections = core.prefs.customSections,
+            expandedSections = core.prefs.expandedSections,
             endpointForm = extras.endpointForm,
             activityFeed = extras.activity
         )
@@ -622,6 +662,76 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             repository.updateSystemInstruction(threadId, instruction)
             _toastEvents.tryEmit("Agent system instruction saved")
             recordActivity("Prompt Updated", "Updated system instruction for $threadId")
+        }
+    }
+
+    fun updateBotProfile(
+        threadId: String,
+        title: String,
+        roleLabel: String,
+        avatarShape: BotAvatarShape,
+        accentHex: Long,
+        instruction: String
+    ) {
+        if (title.isBlank()) {
+            _toastEvents.tryEmit("Bot name is required")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateBotProfile(
+                threadId = threadId,
+                title = title,
+                roleLabel = roleLabel,
+                avatarShape = avatarShape,
+                accentHex = accentHex,
+                instruction = instruction.ifBlank {
+                    "You are $title, a specialized reverse engineering assistant in BinnyLab."
+                }
+            )
+            _toastEvents.tryEmit("Saved ${title.trim()}")
+            recordActivity("Bot Updated", "Updated profile for ${title.trim()}")
+        }
+    }
+
+    fun setBotNotificationsEnabled(threadId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBotNotificationsEnabled(threadId, enabled)
+            _toastEvents.tryEmit(
+                if (enabled) "Benachrichtigungen aktiviert" else "Benachrichtigungen stummgeschaltet"
+            )
+        }
+    }
+
+    fun addCustomSection(name: String) {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) {
+            _toastEvents.tryEmit("Abschnittsname darf nicht leer sein")
+            return
+        }
+        viewModelScope.launch {
+            repository.addCustomSection(cleaned)
+            _toastEvents.tryEmit("Abschnitt \"$cleaned\" hinzugefügt")
+        }
+    }
+
+    fun deleteCustomSection(name: String) {
+        viewModelScope.launch {
+            repository.deleteCustomSection(name)
+            _toastEvents.tryEmit("Abschnitt \"$name\" entfernt")
+        }
+    }
+
+    fun toggleSectionExpanded(name: String) {
+        viewModelScope.launch {
+            repository.toggleSectionExpanded(name)
+        }
+    }
+
+    private fun formatChatCompletionsDisplayUrl(rawBaseUrl: String): String {
+        val trimmed = rawBaseUrl.trim().trimEnd('/')
+        return when {
+            trimmed.endsWith("/chat/completions", ignoreCase = true) -> trimmed
+            else -> "$trimmed/chat/completions"
         }
     }
 
@@ -1127,6 +1237,130 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 _toastEvents.tryEmit(err.localizedMessage ?: "Could not delete file")
             }
         }
+    }
+
+    fun openFileInHexEditor(
+        relativePath: String,
+        scope: FileScope = computerStateFlow.value.fileScope
+    ) {
+        val thread = uiState.value.activeThread ?: return
+        viewModelScope.launch {
+            runCatching {
+                repository.readWorkspaceFileBytes(thread.id, relativePath, scope)
+            }.onSuccess { bytes ->
+                computerStateFlow.value = computerStateFlow.value.copy(
+                    hexFile = HexEditorFileState(
+                        filePath = relativePath,
+                        scope = scope,
+                        bytes = bytes
+                    )
+                )
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not open file in hex editor")
+            }
+        }
+    }
+
+    fun openBinaryUriInHexEditor(uri: Uri) {
+        val thread = uiState.value.activeThread ?: return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val maxBytes = com.example.data.computer.BotFileWorkspace.MAX_FILE_BYTES.toInt()
+                    val displayName = resolveDocumentDisplayName(uri) ?: "imported.bin"
+                    val rawBytes = resolver.openInputStream(uri)?.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (total < maxBytes) {
+                            val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            total += read
+                        }
+                        out.toByteArray()
+                    } ?: throw java.io.IOException("Unable to read selected file.")
+                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "imported.bin" }
+                    val saved = repository.writeWorkspaceFileBytes(
+                        threadId = thread.id,
+                        path = "hex/$safeName",
+                        bytes = rawBytes,
+                        scope = FileScope.BOT
+                    )
+                    saved.relativePath to rawBytes
+                }
+            }.onSuccess { (path, bytes) ->
+                computerStateFlow.value = computerStateFlow.value.copy(
+                    hexFile = HexEditorFileState(
+                        filePath = path,
+                        scope = FileScope.BOT,
+                        bytes = bytes
+                    )
+                )
+                refreshWorkspaceFiles(FileScope.BOT)
+                _toastEvents.tryEmit("Loaded ${bytes.size} bytes into Hex Editor")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not import binary file")
+            }
+        }
+    }
+
+    fun createEmptyHexBuffer(fileName: String = "patch.bin") {
+        val thread = uiState.value.activeThread ?: return
+        val safeName = fileName.trim().replace(Regex("[^A-Za-z0-9._/-]"), "_").ifBlank { "patch.bin" }
+        val initialBytes = ByteArray(64)
+        viewModelScope.launch {
+            runCatching {
+                repository.writeWorkspaceFileBytes(thread.id, safeName, initialBytes, computerStateFlow.value.fileScope)
+            }.onSuccess { entry ->
+                computerStateFlow.value = computerStateFlow.value.copy(
+                    hexFile = HexEditorFileState(
+                        filePath = entry.relativePath,
+                        scope = entry.scope,
+                        bytes = initialBytes
+                    )
+                )
+                refreshWorkspaceFiles(entry.scope)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not create binary buffer")
+            }
+        }
+    }
+
+    fun saveHexFile(path: String, bytes: ByteArray, scope: FileScope) {
+        val thread = uiState.value.activeThread ?: return
+        viewModelScope.launch {
+            runCatching {
+                repository.writeWorkspaceFileBytes(thread.id, path, bytes, scope)
+            }.onSuccess { entry ->
+                computerStateFlow.value = computerStateFlow.value.copy(
+                    hexFile = HexEditorFileState(
+                        filePath = entry.relativePath,
+                        scope = scope,
+                        bytes = bytes.copyOf()
+                    )
+                )
+                refreshWorkspaceFiles(scope)
+                _toastEvents.tryEmit("Saved ${bytes.size} bytes to ${entry.relativePath}")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not save binary file")
+            }
+        }
+    }
+
+    fun closeHexFile() {
+        computerStateFlow.value = computerStateFlow.value.copy(hexFile = null)
+    }
+
+    private fun resolveDocumentDisplayName(uri: Uri): String? {
+        return runCatching {
+            val resolver = getApplication<Application>().contentResolver
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()
     }
 
     fun browseLiveUrl(rawUrl: String) {

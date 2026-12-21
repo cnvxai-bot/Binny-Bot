@@ -158,7 +158,10 @@ fun CrewOverviewScreen(
                                 BotAvatar(
                                     shape = thread.avatarShape,
                                     accentHex = thread.accentHex,
-                                    size = 48.dp
+                                    size = 48.dp,
+                                    tiltInPicker = true,
+                                    animated = true,
+                                    isThinking = isSelected
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

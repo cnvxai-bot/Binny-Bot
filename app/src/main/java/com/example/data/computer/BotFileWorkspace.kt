@@ -164,6 +164,37 @@ class BotFileWorkspace(
         )
     }
 
+    fun writeFileBytes(
+        threadId: String,
+        relativePath: String,
+        bytes: ByteArray,
+        scope: FileScope = FileScope.BOT
+    ): WorkspaceFileEntry {
+        val file = resolveConfined(threadId, relativePath, scope)
+        val root = rootFor(threadId, scope).canonicalFile
+        if (file.canonicalFile.path == root.path) {
+            throw IOException("Cannot overwrite workspace root directory.")
+        }
+        if (bytes.size.toLong() > MAX_FILE_BYTES) {
+            throw IOException("File size exceeds ${MAX_FILE_BYTES / 1024} KB workspace limit.")
+        }
+        if (!file.exists()) {
+            val currentCount = root.walkTopDown().count { it.isFile }
+            if (currentCount >= MAX_FILES_PER_SCOPE) {
+                throw IOException("Workspace file limit reached ($MAX_FILES_PER_SCOPE files).")
+            }
+        }
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+        return WorkspaceFileEntry(
+            relativePath = relativePathOf(threadId, file, scope),
+            isDirectory = false,
+            sizeBytes = file.length(),
+            lastModified = file.lastModified(),
+            scope = scope
+        )
+    }
+
     fun makeDirectory(
         threadId: String,
         relativePath: String,

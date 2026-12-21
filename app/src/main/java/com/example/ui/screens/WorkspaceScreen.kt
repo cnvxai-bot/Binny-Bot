@@ -60,16 +60,30 @@ fun WorkspaceScreen(
     onCloseWorkspaceFile: () -> Unit,
     onSaveWorkspaceFile: (String, String) -> Unit,
     onDeleteWorkspaceFile: (String) -> Unit,
+    onOpenHexFile: (String, FileScope) -> Unit,
+    onImportBinaryUri: (android.net.Uri) -> Unit,
+    onCreateEmptyHexBuffer: (String) -> Unit,
+    onSaveHexBytes: (String, ByteArray, FileScope) -> Unit,
+    onCloseHexFile: () -> Unit,
     onBrowseLiveUrl: (String) -> Unit,
     onAddBotMemory: (String, String, String) -> Unit,
     onDeleteBotMemory: (Long) -> Unit,
-    onClearBotToolLogs: () -> Unit
+    onClearBotToolLogs: () -> Unit,
+    onUpdateBotProfile: (String, String, String, BotAvatarShape, Long, String) -> Unit,
+    onSetBotNotificationsEnabled: (String, Boolean) -> Unit,
+    onClearActiveThread: () -> Unit,
+    onToggleSectionExpanded: (String) -> Unit,
+    onAddCustomSection: (String) -> Unit,
+    onDeleteCustomSection: (String) -> Unit
 ) {
     var showNotifications by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showInstalledAppsSheet by remember { mutableStateOf(false) }
-    var showComputerSheet by remember { mutableStateOf(false) }
+    var showBotProfileSheet by remember { mutableStateOf(false) }
+    var showDesktopScreen by remember { mutableStateOf(false) }
+    var desktopInitialApp by remember { mutableStateOf(DesktopApp.TERMINAL) }
+    var desktopPlayIntro by remember { mutableStateOf(true) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -103,20 +117,35 @@ fun WorkspaceScreen(
             Row(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(visible = !uiState.isFocusMode) {
                     Row(modifier = Modifier.fillMaxHeight()) {
+                        val thinkingThreadId = when (val ai = uiState.aiState) {
+                            is com.example.ui.viewmodel.AiStreamState.Streaming -> ai.threadId
+                            is com.example.ui.viewmodel.AiStreamState.Loading -> uiState.activeThread?.id
+                            else -> null
+                        }
                         WorkspaceSidebar(
                             threads = uiState.filteredThreads,
                             activeThreadId = uiState.activeThread?.id,
                             isSearchVisible = uiState.isSearchVisible,
                             searchQuery = uiState.searchQuery,
-                            isSplitLayout = true,
+                            customSections = uiState.customSections,
+                            expandedSections = uiState.expandedSections,
                             onSelectThread = onSelectThread,
-                            onEnterFocusMode = { onSetFocusMode(true) },
                             onOpenCrewOverview = onOpenCrewOverview,
                             onOpenNotifications = { showNotifications = true },
+                            onOpenComputerTerminal = {
+                                desktopInitialApp = DesktopApp.TERMINAL
+                                desktopPlayIntro = false
+                                showDesktopScreen = true
+                            },
+                            onOpenSettings = onOpenSettings,
                             onToggleSearch = onToggleSearch,
                             onSearchQueryChange = onSearchQueryChange,
                             onOpenCreateBot = { showCreateBotDialog = true },
-                            modifier = Modifier.width(310.dp)
+                            onToggleSectionExpanded = onToggleSectionExpanded,
+                            onAddCustomSection = onAddCustomSection,
+                            onDeleteCustomSection = onDeleteCustomSection,
+                            modifier = Modifier.width(320.dp),
+                            thinkingThreadId = thinkingThreadId
                         )
                         VerticalDivider(
                             thickness = 1.dp,
@@ -129,6 +158,8 @@ fun WorkspaceScreen(
                     ChatThreadPane(
                         activeThread = uiState.activeThread,
                         activeEngineLabel = uiState.activeEngineLabel,
+                        activeEndpointDisplayUrl = uiState.activeEndpointDisplayUrl,
+                        activeEndpointIsCustom = uiState.activeEndpointIsCustom,
                         messages = uiState.messages,
                         aiState = uiState.aiState,
                         isTriageRunning = uiState.isTriageRunning,
@@ -139,14 +170,20 @@ fun WorkspaceScreen(
                         isSplitLayout = true,
                         onToggleFocusMode = onSetFocusMode,
                         onOpenMobileMenu = {},
+                        onOpenBotProfile = { showBotProfileSheet = true },
                         onOpenCrewOverview = onOpenCrewOverview,
-                        onOpenComputer = { showComputerSheet = true },
+                        onOpenComputer = {
+                            desktopInitialApp = DesktopApp.TERMINAL
+                            desktopPlayIntro = true
+                            showDesktopScreen = true
+                        },
                         onOpenSpawnedBot = onSelectThread,
                         onOpenSettings = onOpenSettings,
                         onOpenAttachmentSheet = { showAttachSheet = true },
                         onClearAttachment = onClearAttachment,
                         onClearAttachedApk = onClearAttachedApk,
                         onRunTriage = { onRunTriage(null) },
+                        onClearThread = onClearActiveThread,
                         onSendMessage = onSendMessage,
                         onDismissError = onDismissError
                     )
@@ -173,28 +210,44 @@ fun WorkspaceScreen(
                         drawerContentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.width(310.dp)
                     ) {
+                        val drawerThinkingThreadId = when (val ai = uiState.aiState) {
+                            is com.example.ui.viewmodel.AiStreamState.Streaming -> ai.threadId
+                            is com.example.ui.viewmodel.AiStreamState.Loading -> uiState.activeThread?.id
+                            else -> null
+                        }
                         WorkspaceSidebar(
                             threads = uiState.filteredThreads,
                             activeThreadId = uiState.activeThread?.id,
                             isSearchVisible = uiState.isSearchVisible,
                             searchQuery = uiState.searchQuery,
-                            isSplitLayout = false,
+                            customSections = uiState.customSections,
+                            expandedSections = uiState.expandedSections,
                             onSelectThread = { id ->
                                 onSelectThread(id)
                                 scope.launch { drawerState.close() }
-                            },
-                            onEnterFocusMode = {
-                                scope.launch { drawerState.close() }
-                                onSetFocusMode(true)
                             },
                             onOpenCrewOverview = {
                                 scope.launch { drawerState.close() }
                                 onOpenCrewOverview()
                             },
                             onOpenNotifications = { showNotifications = true },
+                            onOpenComputerTerminal = {
+                                scope.launch { drawerState.close() }
+                                desktopInitialApp = DesktopApp.TERMINAL
+                                desktopPlayIntro = false
+                                showDesktopScreen = true
+                            },
+                            onOpenSettings = {
+                                scope.launch { drawerState.close() }
+                                onOpenSettings()
+                            },
                             onToggleSearch = onToggleSearch,
                             onSearchQueryChange = onSearchQueryChange,
-                            onOpenCreateBot = { showCreateBotDialog = true }
+                            onOpenCreateBot = { showCreateBotDialog = true },
+                            onToggleSectionExpanded = onToggleSectionExpanded,
+                            onAddCustomSection = onAddCustomSection,
+                            onDeleteCustomSection = onDeleteCustomSection,
+                            thinkingThreadId = drawerThinkingThreadId
                         )
                     }
                 }
@@ -202,6 +255,8 @@ fun WorkspaceScreen(
                 ChatThreadPane(
                     activeThread = uiState.activeThread,
                     activeEngineLabel = uiState.activeEngineLabel,
+                    activeEndpointDisplayUrl = uiState.activeEndpointDisplayUrl,
+                    activeEndpointIsCustom = uiState.activeEndpointIsCustom,
                     messages = uiState.messages,
                     aiState = uiState.aiState,
                     isTriageRunning = uiState.isTriageRunning,
@@ -212,14 +267,20 @@ fun WorkspaceScreen(
                     isSplitLayout = false,
                     onToggleFocusMode = onSetFocusMode,
                     onOpenMobileMenu = { scope.launch { drawerState.open() } },
+                    onOpenBotProfile = { showBotProfileSheet = true },
                     onOpenCrewOverview = onOpenCrewOverview,
-                    onOpenComputer = { showComputerSheet = true },
+                    onOpenComputer = {
+                        desktopInitialApp = DesktopApp.TERMINAL
+                        desktopPlayIntro = true
+                        showDesktopScreen = true
+                    },
                     onOpenSpawnedBot = onSelectThread,
                     onOpenSettings = onOpenSettings,
                     onOpenAttachmentSheet = { showAttachSheet = true },
                     onClearAttachment = onClearAttachment,
                     onClearAttachedApk = onClearAttachedApk,
                     onRunTriage = { onRunTriage(null) },
+                    onClearThread = onClearActiveThread,
                     onSendMessage = onSendMessage,
                     onDismissError = onDismissError
                 )
@@ -284,12 +345,45 @@ fun WorkspaceScreen(
     }
 
     val activeThread = uiState.activeThread
-    if (showComputerSheet && activeThread != null) {
-        BotComputerSheet(
+    val isBotActive = (uiState.aiState is com.example.ui.viewmodel.AiStreamState.Streaming &&
+        uiState.aiState.threadId == activeThread?.id) ||
+        uiState.computerState.isRunningCommand ||
+        uiState.computerState.isBrowsing
+
+    if (showBotProfileSheet && activeThread != null) {
+        BotProfileSheet(
             thread = activeThread,
+            memories = uiState.activeMemories,
+            computerStatusLabel = if (isBotActive) "Aktiv" else "Idle",
+            isComputerActive = isBotActive,
+            notificationsEnabled = activeThread.id !in uiState.mutedBotIds,
+            onOpenComputer = { app, playIntro ->
+                desktopInitialApp = app
+                desktopPlayIntro = playIntro
+                showDesktopScreen = true
+            },
+            onToggleNotifications = { enabled ->
+                onSetBotNotificationsEnabled(activeThread.id, enabled)
+            },
+            onUpdateProfile = { title, role, shape, accent, instruction ->
+                onUpdateBotProfile(activeThread.id, title, role, shape, accent, instruction)
+            },
+            onOpenCrewOverview = onOpenCrewOverview,
+            onOpenSettings = onOpenSettings,
+            onClearThread = onClearActiveThread,
+            onDismiss = { showBotProfileSheet = false }
+        )
+    }
+
+    if (showDesktopScreen && activeThread != null) {
+        BotDesktopScreen(
+            thread = activeThread,
+            initialApp = desktopInitialApp,
+            playConnectionIntro = desktopPlayIntro,
             computerState = uiState.computerState,
             memories = uiState.activeMemories,
             toolLogs = uiState.toolLogs,
+            isBotStreaming = isBotActive,
             onRunCommand = onRunTerminalCommand,
             onClearTerminal = onClearTerminalHistory,
             onSelectFileScope = onSelectFileScope,
@@ -298,15 +392,21 @@ fun WorkspaceScreen(
             onCloseFile = onCloseWorkspaceFile,
             onSaveFile = onSaveWorkspaceFile,
             onDeleteFile = onDeleteWorkspaceFile,
+            onOpenHexFile = onOpenHexFile,
+            onImportBinaryUri = onImportBinaryUri,
+            onCreateEmptyHexBuffer = onCreateEmptyHexBuffer,
+            onSaveHexBytes = onSaveHexBytes,
+            onCloseHexFile = onCloseHexFile,
+            onAskBotAboutHexSlice = onSendMessage,
             onBrowseUrl = onBrowseLiveUrl,
             onAddMemory = onAddBotMemory,
             onDeleteMemory = onDeleteBotMemory,
             onClearToolLogs = onClearBotToolLogs,
             onSelectSpawnedBot = { id ->
                 onSelectThread(id)
-                showComputerSheet = false
+                showDesktopScreen = false
             },
-            onDismiss = { showComputerSheet = false }
+            onDismiss = { showDesktopScreen = false }
         )
     }
 }

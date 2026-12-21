@@ -29,6 +29,20 @@ interface WorkspaceDao {
     @Query("UPDATE bot_threads SET systemInstruction = :instruction WHERE id = :threadId")
     suspend fun updateThreadInstruction(threadId: String, instruction: String)
 
+    @Query(
+        "UPDATE bot_threads SET title = :title, roleLabel = :roleLabel, " +
+            "avatarShape = :avatarShape, accentHex = :accentHex, systemInstruction = :instruction " +
+            "WHERE id = :threadId"
+    )
+    suspend fun updateThreadProfile(
+        threadId: String,
+        title: String,
+        roleLabel: String,
+        avatarShape: String,
+        accentHex: Long,
+        instruction: String
+    )
+
     @Query("SELECT * FROM chat_messages WHERE threadId = :threadId ORDER BY createdAt ASC, id ASC")
     fun observeMessages(threadId: String): Flow<List<ChatMessageEntity>>
 

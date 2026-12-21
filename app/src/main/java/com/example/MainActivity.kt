@@ -7,6 +7,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.example.data.ai.configureAppCheck
+import com.example.ui.components.WithSafeTextToolbar
 import com.example.ui.navigation.BinnyLabApp
 import com.example.ui.theme.BinnyLabTheme
 
@@ -26,7 +27,9 @@ class MainActivity : ComponentActivity() {
         // STEP 3: Render Compose UI
         setContent {
             BinnyLabTheme {
-                BinnyLabApp()
+                WithSafeTextToolbar {
+                    BinnyLabApp()
+                }
             }
         }
     }

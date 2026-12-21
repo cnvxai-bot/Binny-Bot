@@ -88,10 +88,21 @@ fun BinnyLabApp(
                     onCloseWorkspaceFile = viewModel::closeWorkspaceFile,
                     onSaveWorkspaceFile = viewModel::saveWorkspaceFile,
                     onDeleteWorkspaceFile = viewModel::deleteWorkspaceFile,
+                    onOpenHexFile = viewModel::openFileInHexEditor,
+                    onImportBinaryUri = viewModel::openBinaryUriInHexEditor,
+                    onCreateEmptyHexBuffer = viewModel::createEmptyHexBuffer,
+                    onSaveHexBytes = viewModel::saveHexFile,
+                    onCloseHexFile = viewModel::closeHexFile,
                     onBrowseLiveUrl = viewModel::browseLiveUrl,
                     onAddBotMemory = viewModel::addBotMemory,
                     onDeleteBotMemory = viewModel::deleteBotMemory,
-                    onClearBotToolLogs = viewModel::clearBotToolLogs
+                    onClearBotToolLogs = viewModel::clearBotToolLogs,
+                    onUpdateBotProfile = viewModel::updateBotProfile,
+                    onSetBotNotificationsEnabled = viewModel::setBotNotificationsEnabled,
+                    onClearActiveThread = viewModel::clearActiveThreadMessages,
+                    onToggleSectionExpanded = viewModel::toggleSectionExpanded,
+                    onAddCustomSection = viewModel::addCustomSection,
+                    onDeleteCustomSection = viewModel::deleteCustomSection
                 )
             }
 

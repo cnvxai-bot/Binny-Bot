@@ -51,6 +51,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +68,8 @@ import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.SELECTABLE_BOT_SHAPES
 import com.example.ui.components.AnimatedBotPreview
 import com.example.ui.components.BotAvatar
+import com.example.ui.components.WithSafeTextToolbar
+import com.example.ui.components.dismissWithTextCleanup
 import kotlinx.coroutines.launch
 
 @Composable
@@ -84,6 +89,9 @@ fun CreateSpecialistBotDialog(
 
     val sheetSlideProgress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val textToolbar = LocalTextToolbar.current
 
     LaunchedEffect(Unit) {
         sheetSlideProgress.animateTo(
@@ -93,12 +101,14 @@ fun CreateSpecialistBotDialog(
     }
 
     val animatedDismiss = {
-        scope.launch {
-            sheetSlideProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-            )
-            onDismiss()
+        dismissWithTextCleanup(focusManager, keyboardController, textToolbar) {
+            scope.launch {
+                sheetSlideProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                )
+                onDismiss()
+            }
         }
     }
 
@@ -120,6 +130,7 @@ fun CreateSpecialistBotDialog(
         onDismissRequest = { animatedDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        WithSafeTextToolbar {
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -178,16 +189,10 @@ fun CreateSpecialistBotDialog(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // 4-Phase Video-Matched Animated Hero Preview
+                // 4-Phase Video-Matched Animated Interactive Hero Preview
                 Box(
                     modifier = Modifier
                         .size(152.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            previewTrigger++
-                        }
                         .testTag("create_bot_preview"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -195,7 +200,9 @@ fun CreateSpecialistBotDialog(
                         shape = selectedShape,
                         accentHex = selectedAccent,
                         triggerKey = previewTrigger,
-                        size = 148.dp
+                        size = 148.dp,
+                        interactive = true,
+                        onTap = { previewTrigger++ }
                     )
                 }
 
@@ -337,6 +344,7 @@ fun CreateSpecialistBotDialog(
                 }
             }
         }
+        }
     }
 }
 
@@ -359,12 +367,16 @@ private fun ShapePickerRow(
     ) {
         shapes.forEach { shape ->
             val isSelected = shape == selectedShape
+            var bounceCount by remember { mutableStateOf(0) }
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .size(48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(shape) }
+                    .clickable {
+                        bounceCount++
+                        onSelect(shape)
+                    }
                     .testTag("shape_picker_${shape.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -373,7 +385,9 @@ private fun ShapePickerRow(
                     accentHex = accentHex,
                     size = 40.dp,
                     tiltInPicker = true,
-                    showSelectionRing = isSelected
+                    showSelectionRing = isSelected,
+                    animated = isSelected,
+                    externalReactionTrigger = bounceCount
                 )
             }
         }

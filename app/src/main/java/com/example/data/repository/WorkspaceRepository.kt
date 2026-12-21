@@ -97,6 +97,34 @@ class WorkspaceRepository(
         dao.updateThreadInstruction(threadId, instruction.trim())
     }
 
+    suspend fun updateBotProfile(
+        threadId: String,
+        title: String,
+        roleLabel: String,
+        avatarShape: BotAvatarShape,
+        accentHex: Long,
+        instruction: String
+    ) {
+        dao.updateThreadProfile(
+            threadId = threadId,
+            title = title.trim(),
+            roleLabel = roleLabel.trim().ifBlank { "Specialist" },
+            avatarShape = avatarShape.name,
+            accentHex = accentHex,
+            instruction = instruction.trim()
+        )
+    }
+
+    suspend fun setBotNotificationsEnabled(threadId: String, enabled: Boolean) {
+        prefsRepo.setBotNotificationsEnabled(threadId, enabled)
+    }
+
+    suspend fun addCustomSection(name: String) = prefsRepo.addCustomSection(name)
+
+    suspend fun deleteCustomSection(name: String) = prefsRepo.deleteCustomSection(name)
+
+    suspend fun toggleSectionExpanded(name: String) = prefsRepo.toggleSectionExpanded(name)
+
     suspend fun clearThreadMessages(threadId: String) {
         dao.clearThreadMessages(threadId)
         dao.updateThreadPreview(threadId, "No messages yet", formatCurrentTime())
@@ -132,6 +160,23 @@ class WorkspaceRepository(
         scope: FileScope
     ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
         fileWorkspace.writeFile(threadId, path, content, scope, append = false)
+    }
+
+    suspend fun readWorkspaceFileBytes(
+        threadId: String,
+        path: String,
+        scope: FileScope
+    ): ByteArray = withContext(Dispatchers.IO) {
+        fileWorkspace.readFileBytes(threadId, path, scope)
+    }
+
+    suspend fun writeWorkspaceFileBytes(
+        threadId: String,
+        path: String,
+        bytes: ByteArray,
+        scope: FileScope
+    ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        fileWorkspace.writeFileBytes(threadId, path, bytes, scope)
     }
 
     suspend fun deleteWorkspaceFile(threadId: String, path: String, scope: FileScope): Boolean =

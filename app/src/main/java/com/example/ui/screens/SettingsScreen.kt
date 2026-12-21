@@ -38,6 +38,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -46,6 +49,7 @@ import com.example.domain.model.BotThread
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
 import com.example.domain.model.GeminiModelTier
+import com.example.ui.components.dismissWithTextCleanup
 import com.example.ui.viewmodel.EndpointFormState
 import com.example.ui.viewmodel.OpenAiPreset
 
@@ -85,6 +89,9 @@ fun SettingsScreen(
         mutableStateOf(activeThread?.systemInstruction.orEmpty())
     }
     val openAiEndpoints = endpoints.filter { it.type == EndpointType.OPENAI_COMPATIBLE }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val textToolbar = LocalTextToolbar.current
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -96,7 +103,9 @@ fun SettingsScreen(
                 ),
                 navigationIcon = {
                     IconButton(
-                        onClick = onBack,
+                        onClick = {
+                            dismissWithTextCleanup(focusManager, keyboardController, textToolbar, onBack)
+                        },
                         modifier = Modifier.testTag("settings_back_button")
                     ) {
                         Icon(
