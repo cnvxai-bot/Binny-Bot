@@ -1,0 +1,616 @@
+package com.example.data.repository
+
+import android.graphics.Bitmap
+import com.example.data.ai.AgentToolExecutor
+import com.example.data.ai.AgentToolProtocol
+import com.example.data.ai.GeminiWorkspaceService
+import com.example.data.ai.OpenAiCompatibleService
+import com.example.data.ai.OpenAiModelsResult
+import com.example.data.computer.BotFileWorkspace
+import com.example.data.computer.SafeWebBrowserService
+import com.example.data.computer.SandboxedShellRunner
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.SecureCredentialStore
+import com.example.data.local.WorkspaceDao
+import com.example.data.local.WorkspacePreferences
+import com.example.data.local.WorkspaceSeedData
+import com.example.data.local.toDomain
+import com.example.data.local.toEntity
+import com.example.data.network.EndpointProbeResult
+import com.example.data.network.EndpointProbeService
+import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotMemory
+import com.example.domain.model.BotThread
+import com.example.domain.model.BrowseResult
+import com.example.domain.model.ChatMessage
+import com.example.domain.model.EndpointConfig
+import com.example.domain.model.EndpointType
+import com.example.domain.model.FileScope
+import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.MessageSenderType
+import com.example.domain.model.ShellCommandResult
+import com.example.domain.model.StructuredTriageResult
+import com.example.domain.model.ToolExecutionLog
+import com.example.domain.model.WorkspaceFileEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+class WorkspaceRepository(
+    private val dao: WorkspaceDao,
+    private val prefsRepo: PreferencesRepository,
+    private val credentialStore: SecureCredentialStore,
+    private val geminiService: GeminiWorkspaceService,
+    private val openAiService: OpenAiCompatibleService,
+    private val probeService: EndpointProbeService,
+    val fileWorkspace: BotFileWorkspace,
+    val shellRunner: SandboxedShellRunner = SandboxedShellRunner(fileWorkspace),
+    val webBrowser: SafeWebBrowserService = SafeWebBrowserService()
+) {
+    val threads: Flow<List<BotThread>> = dao.observeThreads().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val endpoints: Flow<List<EndpointConfig>> = dao.observeEndpoints().map { list ->
+        list.map { entity ->
+            entity.toDomain().copy(hasApiKey = credentialStore.hasApiKey(entity.id))
+        }
+    }
+
+    val preferences: Flow<WorkspacePreferences> = prefsRepo.preferences
+
+    fun observeMessages(threadId: String): Flow<List<ChatMessage>> =
+        dao.observeMessages(threadId).map { list -> list.map { it.toDomain() } }
+
+    fun observeMemories(threadId: String): Flow<List<BotMemory>> =
+        dao.observeMemories(threadId).map { list -> list.map { it.toDomain() } }
+
+    fun observeToolLogs(threadId: String): Flow<List<ToolExecutionLog>> =
+        dao.observeToolLogs(threadId).map { list -> list.map { it.toDomain() } }
+
+    suspend fun ensureSeeded() {
+        if (dao.getThreadCount() == 0) {
+            dao.insertThreads(WorkspaceSeedData.initialThreads())
+            dao.insertMessages(WorkspaceSeedData.initialMessages())
+        }
+        if (dao.getEndpointCount() == 0) {
+            dao.insertEndpoints(WorkspaceSeedData.initialEndpoints())
+        }
+    }
+
+    suspend fun setActiveThreadId(threadId: String) = prefsRepo.setActiveThreadId(threadId)
+
+    suspend fun setFocusMode(enabled: Boolean) = prefsRepo.setFocusMode(enabled)
+
+    suspend fun setPreferredModelTier(tier: GeminiModelTier) = prefsRepo.setPreferredModelTier(tier)
+
+    suspend fun setActiveOpenAiEndpointId(endpointId: String?) =
+        prefsRepo.setActiveOpenAiEndpointId(endpointId)
+
+    suspend fun updateSystemInstruction(threadId: String, instruction: String) {
+        dao.updateThreadInstruction(threadId, instruction.trim())
+    }
+
+    suspend fun clearThreadMessages(threadId: String) {
+        dao.clearThreadMessages(threadId)
+        dao.updateThreadPreview(threadId, "No messages yet", formatCurrentTime())
+    }
+
+    suspend fun saveMemory(threadId: String, key: String, value: String, category: String = "fact") {
+        if (key.isBlank() || value.isBlank()) return
+        dao.upsertMemory(
+            BotMemory(
+                threadId = threadId,
+                key = key.trim().take(80),
+                value = value.trim().take(600),
+                category = category.trim().ifBlank { "fact" }.take(32),
+                updatedAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+    }
+
+    suspend fun deleteMemoryById(memoryId: Long) = dao.deleteMemoryById(memoryId)
+
+    suspend fun clearToolLogs(threadId: String) = dao.clearToolLogs(threadId)
+
+    suspend fun listWorkspaceFiles(threadId: String, scope: FileScope): List<WorkspaceFileEntry> =
+        withContext(Dispatchers.IO) { fileWorkspace.listFiles(threadId, ".", scope, recursive = true) }
+
+    suspend fun readWorkspaceFile(threadId: String, path: String, scope: FileScope): String =
+        withContext(Dispatchers.IO) { fileWorkspace.readFileText(threadId, path, scope) }
+
+    suspend fun writeWorkspaceFile(
+        threadId: String,
+        path: String,
+        content: String,
+        scope: FileScope
+    ): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        fileWorkspace.writeFile(threadId, path, content, scope, append = false)
+    }
+
+    suspend fun deleteWorkspaceFile(threadId: String, path: String, scope: FileScope): Boolean =
+        withContext(Dispatchers.IO) { fileWorkspace.deletePath(threadId, path, scope) }
+
+    suspend fun runShellCommand(threadId: String, command: String): ShellCommandResult =
+        withContext(Dispatchers.IO) {
+            val result = shellRunner.execute(threadId, command)
+            dao.insertToolLog(
+                ToolExecutionLog(
+                    threadId = threadId,
+                    toolName = "run_command",
+                    summary = "$ $command".take(90),
+                    outputPreview = result.output.take(400),
+                    isSuccess = result.isSuccess,
+                    durationMs = result.durationMs
+                ).toEntity()
+            )
+            result
+        }
+
+    suspend fun browseUrl(threadId: String, url: String): BrowseResult =
+        withContext(Dispatchers.IO) {
+            val result = webBrowser.browse(url)
+            dao.insertToolLog(
+                ToolExecutionLog(
+                    threadId = threadId,
+                    toolName = "browse_url",
+                    summary = "Browsed ${result.title.take(52)} (${result.statusCode})",
+                    outputPreview = result.textContent.take(400),
+                    isSuccess = result.statusCode in 200..399,
+                    durationMs = result.elapsedMs
+                ).toEntity()
+            )
+            result
+        }
+
+    suspend fun createSpecialistBot(
+        title: String,
+        roleLabel: String,
+        avatarShape: BotAvatarShape,
+        accentHex: Long,
+        systemInstruction: String,
+        initialMessage: String? = null
+    ): BotThread {
+        val id = title.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifBlank { "bot" } + "-" + UUID.randomUUID().toString().take(4)
+
+        val currentCount = dao.getThreadCount()
+        val preview = initialMessage?.replace('\n', ' ')?.take(48) ?: "No messages yet"
+        val bot = BotThread(
+            id = id,
+            title = title.trim(),
+            roleLabel = roleLabel.trim().ifBlank { "Custom Specialist" },
+            avatarShape = avatarShape,
+            accentHex = accentHex,
+            isFeatured = false,
+            isGroup = false,
+            systemInstruction = systemInstruction.trim(),
+            timestampLabel = formatCurrentTime(),
+            lastPreview = preview,
+            sortOrder = currentCount + 1
+        )
+        dao.upsertThread(bot.toEntity())
+        if (!initialMessage.isNullOrBlank()) {
+            dao.insertMessage(
+                ChatMessage(
+                    threadId = bot.id,
+                    senderType = MessageSenderType.STATUS_CARD,
+                    senderName = "Spawn Handoff",
+                    accentHex = accentHex,
+                    content = initialMessage,
+                    createdAt = System.currentTimeMillis()
+                ).toEntity()
+            )
+        }
+        return bot
+    }
+
+    suspend fun sendUserMessageAndStreamReply(
+        thread: BotThread,
+        userText: String,
+        attachedBitmap: Bitmap?,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?,
+        onStreamingUpdate: (String, String?) -> Unit
+    ) {
+        val historySnapshot = dao.getMessagesSnapshot(thread.id).map { it.toDomain() }
+            .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
+            .toMutableList()
+        val isCommand = looksLikeCodeOrCommand(userText)
+        val userMsg = ChatMessage(
+            threadId = thread.id,
+            senderType = MessageSenderType.USER,
+            senderName = "You",
+            accentHex = 0xFF35353D,
+            content = userText,
+            isMonospace = isCommand,
+            hasImageAttachment = attachedBitmap != null,
+            createdAt = System.currentTimeMillis()
+        )
+        dao.insertMessage(userMsg.toEntity())
+        dao.updateThreadPreview(thread.id, userText.take(48), formatCurrentTime())
+
+        val executor = AgentToolExecutor(
+            dao = dao,
+            fileWorkspace = fileWorkspace,
+            shellRunner = shellRunner,
+            webBrowser = webBrowser,
+            onSpawnBot = { name, role, instruction, initialMsg, shape, accent ->
+                createSpecialistBot(
+                    title = name,
+                    roleLabel = role,
+                    avatarShape = shape,
+                    accentHex = accent,
+                    systemInstruction = instruction,
+                    initialMessage = initialMsg
+                )
+            },
+            onRunHelper = { helperName, helperInstruction, task ->
+                runEphemeralHelper(
+                    helperName = helperName,
+                    helperInstruction = helperInstruction,
+                    task = task,
+                    modelTier = modelTier,
+                    activeOpenAiEndpoint = activeOpenAiEndpoint
+                )
+            }
+        )
+
+        var currentPrompt = userText
+        var currentBitmap: Bitmap? = attachedBitmap
+        var finalReply = ""
+
+        for (step in 0 until MAX_TOOL_STEPS) {
+            val memories = dao.getMemoriesSnapshot(thread.id).map { it.toDomain() }
+            val workspaceListing = withContext(Dispatchers.IO) {
+                fileWorkspace.buildCompactListing(thread.id)
+            }
+            val existingBots = threads.first()
+            val augmentedSystem = AgentToolProtocol.buildAugmentedSystemInstruction(
+                baseInstruction = thread.systemInstruction,
+                botTitle = thread.title,
+                memories = memories,
+                workspaceListing = workspaceListing,
+                existingBots = existingBots,
+                allowSpawningAndHelpers = true
+            )
+
+            val rawReply = invokeModelStream(
+                systemInstruction = augmentedSystem,
+                history = historySnapshot,
+                userPrompt = currentPrompt,
+                attachedBitmap = currentBitmap,
+                modelTier = modelTier,
+                activeOpenAiEndpoint = activeOpenAiEndpoint,
+                onPartialText = { partial ->
+                    val cleaned = AgentToolProtocol.stripToolCallTags(partial)
+                    if (cleaned.isNotEmpty()) {
+                        onStreamingUpdate(cleaned, null)
+                    } else {
+                        onStreamingUpdate("", "Preparing tool action…")
+                    }
+                }
+            )
+            currentBitmap = null
+
+            val toolCall = AgentToolProtocol.extractToolCall(rawReply)
+            if (toolCall == null) {
+                finalReply = AgentToolProtocol.stripToolCallTags(rawReply).ifBlank { rawReply }
+                break
+            }
+
+            // Show live status while executing tool
+            val startLabel = AgentToolProtocol.describeToolStart(toolCall)
+            onStreamingUpdate("", startLabel)
+
+            val toolResult = executor.execute(
+                threadId = thread.id,
+                request = toolCall,
+                allowSpawningAndHelpers = true
+            )
+
+            // Persist audit log & transparent card inside the bot's ongoing thread
+            dao.insertToolLog(
+                ToolExecutionLog(
+                    threadId = thread.id,
+                    toolName = toolResult.tool,
+                    summary = toolResult.summary,
+                    outputPreview = toolResult.output.take(400),
+                    isSuccess = toolResult.isSuccess,
+                    durationMs = toolResult.durationMs,
+                    helperBotName = toolResult.helperBotName,
+                    spawnedThreadId = toolResult.spawnedThreadId
+                ).toEntity()
+            )
+            val cardContent = buildString {
+                appendLine(toolResult.summary)
+                val preview = toolResult.output.take(280).trim()
+                if (preview.isNotEmpty()) {
+                    append(preview)
+                    if (toolResult.output.length > 280) append("…")
+                }
+            }.trim()
+            dao.insertMessage(
+                ChatMessage(
+                    threadId = thread.id,
+                    senderType = MessageSenderType.TOOL_CARD,
+                    senderName = formatToolBadgeName(toolResult.tool, toolResult.helperBotName, toolResult.durationMs),
+                    accentHex = if (toolResult.isSuccess) 0xFF10B981 else 0xFFFF453A,
+                    content = cardContent,
+                    isMonospace = toolResult.tool == "run_command",
+                    actionLabel = if (!toolResult.spawnedThreadId.isNullOrBlank()) {
+                        "OPEN_BOT:${toolResult.spawnedThreadId}"
+                    } else null,
+                    createdAt = System.currentTimeMillis()
+                ).toEntity()
+            )
+
+            // Feed assistant call + real tool output back into in-turn scratch history
+            historySnapshot.add(
+                ChatMessage(
+                    threadId = thread.id,
+                    senderType = MessageSenderType.USER,
+                    senderName = "You",
+                    accentHex = 0xFF35353D,
+                    content = currentPrompt
+                )
+            )
+            historySnapshot.add(
+                ChatMessage(
+                    threadId = thread.id,
+                    senderType = MessageSenderType.BOT,
+                    senderName = thread.title,
+                    accentHex = thread.accentHex,
+                    content = rawReply
+                )
+            )
+            currentPrompt = AgentToolProtocol.formatToolResultForModel(toolResult)
+
+            if (step == MAX_TOOL_STEPS - 1) {
+                finalReply = "Reached the maximum of $MAX_TOOL_STEPS tool steps for this turn. Latest output:\n\n${toolResult.output.take(1000)}"
+            }
+        }
+
+        val botMsg = ChatMessage(
+            threadId = thread.id,
+            senderType = MessageSenderType.BOT,
+            senderName = thread.title,
+            accentHex = thread.accentHex,
+            content = finalReply,
+            isMonospace = false,
+            createdAt = System.currentTimeMillis()
+        )
+        dao.insertMessage(botMsg.toEntity())
+        dao.updateThreadPreview(
+            thread.id,
+            finalReply.replace('\n', ' ').take(48),
+            formatCurrentTime()
+        )
+    }
+
+    private suspend fun runEphemeralHelper(
+        helperName: String,
+        helperInstruction: String,
+        task: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): String {
+        val helperSystem = "$helperInstruction\n\nYou are a short-lived helper sub-agent running inside a parent bot's turn. " +
+            "Return a concise, direct, factual response for the parent bot. Do not spawn bots or call tools."
+        return invokeModelStream(
+            systemInstruction = helperSystem,
+            history = emptyList(),
+            userPrompt = task,
+            attachedBitmap = null,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint,
+            onPartialText = {}
+        )
+    }
+
+    private suspend fun invokeModelStream(
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        attachedBitmap: Bitmap?,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?,
+        onPartialText: (String) -> Unit
+    ): String = if (activeOpenAiEndpoint != null && activeOpenAiEndpoint.type == EndpointType.OPENAI_COMPATIBLE) {
+        val apiKey = credentialStore.getApiKey(activeOpenAiEndpoint.id)
+        openAiService.streamChatReply(
+            endpoint = activeOpenAiEndpoint,
+            apiKey = apiKey,
+            systemInstruction = systemInstruction,
+            historyMessages = history,
+            userPrompt = userPrompt,
+            attachedBitmap = attachedBitmap,
+            onPartialText = onPartialText
+        )
+    } else {
+        geminiService.streamChatReply(
+            systemInstruction = systemInstruction,
+            historyMessages = history,
+            userPrompt = userPrompt,
+            attachedBitmap = attachedBitmap,
+            preferredTier = modelTier,
+            onPartialText = onPartialText
+        )
+    }
+
+    private fun formatToolBadgeName(tool: String, helperName: String?, durationMs: Long): String {
+        val label = when (tool) {
+            "run_command" -> "Shell"
+            "browse_url" -> "Browser"
+            "read_file" -> "Read File"
+            "write_file" -> "Write File"
+            "delete_file" -> "Delete File"
+            "list_files" -> "Files"
+            "search_files" -> "Search Files"
+            "save_memory" -> "Memory Saved"
+            "delete_memory" -> "Memory Removed"
+            "spawn_bot" -> "Bot Spawned"
+            "run_helper" -> "Helper · ${helperName ?: "sub-agent"}"
+            else -> tool
+        }
+        return "$label · ${durationMs}ms"
+    }
+
+    suspend fun runStructuredTriage(
+        thread: BotThread,
+        snippetContext: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): StructuredTriageResult {
+        val usingOpenAi = activeOpenAiEndpoint != null &&
+            activeOpenAiEndpoint.type == EndpointType.OPENAI_COMPATIBLE
+
+        val result = if (usingOpenAi) {
+            val apiKey = credentialStore.getApiKey(activeOpenAiEndpoint!!.id)
+            openAiService.generateStructuredTriage(
+                endpoint = activeOpenAiEndpoint,
+                apiKey = apiKey,
+                threadTitle = thread.title,
+                targetSnippet = snippetContext
+            )
+        } else {
+            geminiService.generateStructuredTriage(
+                threadTitle = thread.title,
+                targetSnippet = snippetContext,
+                preferredTier = modelTier
+            )
+        }
+
+        val formattedCard = buildString {
+            appendLine("Risk: ${result.riskLevel}  •  Suggested Lead: ${result.recommendedBot}")
+            appendLine()
+            appendLine(result.summary)
+            if (result.indicators.isNotEmpty()) {
+                appendLine()
+                appendLine("Indicators:")
+                result.indicators.forEach { appendLine("• $it") }
+            }
+            if (result.nextSteps.isNotEmpty()) {
+                appendLine()
+                appendLine("Next Steps:")
+                result.nextSteps.forEachIndexed { idx, step -> appendLine("${idx + 1}. $step") }
+            }
+        }.trim()
+
+        val cardTitle = if (usingOpenAi) {
+            "Triage (${activeOpenAiEndpoint!!.modelName})"
+        } else {
+            "Gemini Triage"
+        }
+
+        val cardMessage = ChatMessage(
+            threadId = thread.id,
+            senderType = MessageSenderType.ANALYSIS_CARD,
+            senderName = cardTitle,
+            accentHex = 0xFF3B82F6,
+            content = formattedCard,
+            actionLabel = "Details",
+            createdAt = System.currentTimeMillis()
+        )
+        dao.insertMessage(cardMessage.toEntity())
+        dao.updateThreadPreview(thread.id, "Triage: ${result.riskLevel}", formatCurrentTime())
+        return result
+    }
+
+    suspend fun saveEndpoint(
+        config: EndpointConfig,
+        newApiKey: String? = null,
+        clearApiKey: Boolean = false
+    ): EndpointConfig {
+        val hasStoredKey = when {
+            clearApiKey -> {
+                credentialStore.deleteApiKey(config.id)
+                false
+            }
+            !newApiKey.isNullOrBlank() -> {
+                credentialStore.saveApiKey(config.id, newApiKey)
+            }
+            else -> credentialStore.hasApiKey(config.id)
+        }
+        val persisted = config.copy(hasApiKey = hasStoredKey)
+        dao.upsertEndpoint(persisted.toEntity())
+        return persisted
+    }
+
+    suspend fun deleteEndpoint(endpointId: String, activeOpenAiEndpointId: String?) {
+        credentialStore.deleteApiKey(endpointId)
+        dao.deleteEndpointById(endpointId)
+        if (activeOpenAiEndpointId == endpointId) {
+            prefsRepo.setActiveOpenAiEndpointId(null)
+        }
+    }
+
+    suspend fun fetchModelsForEndpoint(
+        config: EndpointConfig,
+        overrideApiKey: String? = null
+    ): OpenAiModelsResult {
+        val apiKey = overrideApiKey?.takeIf { it.isNotBlank() }
+            ?: credentialStore.getApiKey(config.id)
+        return openAiService.fetchAvailableModels(endpoint = config, apiKey = apiKey)
+    }
+
+    suspend fun probeAndRecordEndpoint(
+        config: EndpointConfig,
+        overrideApiKey: String? = null
+    ): EndpointProbeResult {
+        val result = if (config.type == EndpointType.OPENAI_COMPATIBLE) {
+            val apiKey = overrideApiKey?.takeIf { it.isNotBlank() }
+                ?: credentialStore.getApiKey(config.id)
+            probeService.probeOpenAiEndpoint(
+                baseUrl = config.baseUrl,
+                timeoutMs = config.timeoutMs,
+                headerKey = config.headerKey,
+                apiKey = apiKey
+            )
+        } else {
+            probeService.probeEndpoint(
+                url = config.baseUrl,
+                timeoutMs = config.timeoutMs,
+                headerKey = config.headerKey
+            )
+        }
+        val hasStoredKey = credentialStore.hasApiKey(config.id)
+        val updated = config.copy(
+            hasApiKey = hasStoredKey,
+            lastProbeSuccess = result.isReachable,
+            lastProbeStatus = result.statusText,
+            lastLatencyMs = result.latencyMs,
+            lastCheckedAt = System.currentTimeMillis()
+        )
+        dao.upsertEndpoint(updated.toEntity())
+        return result
+    }
+
+    private fun looksLikeCodeOrCommand(text: String): Boolean {
+        val trimmed = text.trim()
+        return trimmed.startsWith("npm ") ||
+            trimmed.startsWith("adb ") ||
+            trimmed.startsWith("frida") ||
+            trimmed.startsWith("apktool") ||
+            trimmed.startsWith("jadx") ||
+            trimmed.startsWith(".") ||
+            trimmed.contains("invoke-") ||
+            trimmed.contains("const-string") ||
+            trimmed.contains("\n")
+    }
+
+    private fun formatCurrentTime(): String =
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+
+    companion object {
+        const val MAX_TOOL_STEPS = 6
+    }
+}
