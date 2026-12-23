@@ -60,6 +60,24 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `plush avatar renderer handles every shape including group cluster and edge sizes`() {
+    val edgeSizes = listOf(0f, -10f, Float.NaN, 1f, 24f, 150f, 400f)
+    for (shape in BotAvatarShape.entries) {
+      for (targetPx in edgeSizes) {
+        val image = PlushAvatarCache.getOrCreatePlushBody(
+          shape = shape,
+          accentHex = 0xFFFF3E30,
+          targetBodyPx = targetPx
+        )
+        val bmp = image.asAndroidBitmap()
+        assertTrue("Expected positive bitmap dimensions for $shape @ $targetPx", bmp.width >= 48 && bmp.height >= 48)
+        val centerPixel = bmp.getPixel(bmp.width / 2, bmp.height / 2)
+        assertTrue("Center pixel must be opaque for $shape @ $targetPx", (centerPixel ushr 24) > 200)
+      }
+    }
+  }
+
+  @Test
   fun `bot defaults to plush style and first picker row matches reference shapes`() {
     val defaultBot = BotThread(
       id = "test-bot",

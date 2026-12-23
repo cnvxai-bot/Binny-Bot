@@ -782,7 +782,7 @@ internal fun DrawScope.drawArchEyes(
 }
 
 @Composable
-private fun GroupClusterAvatar(
+internal fun GroupClusterAvatar(
     size: Dp,
     style: BotAvatarStyle,
     animated: Boolean,

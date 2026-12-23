@@ -80,6 +80,17 @@ fun AnimatedBotPreview(
     isThinking: Boolean = false,
     onTap: (() -> Unit)? = null
 ) {
+    if (shape == BotAvatarShape.GROUP_CLUSTER) {
+        GroupClusterAvatar(
+            size = size,
+            style = style,
+            animated = true,
+            isThinking = isThinking,
+            externalReactionTrigger = triggerKey,
+            modifier = modifier
+        )
+        return
+    }
     val fillColor = Color(accentHex)
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -233,6 +244,7 @@ fun AnimatedBotPreview(
     ) {
         val t = timeline.value
         val boxMin = this.size.minDimension
+        if (!boxMin.isFinite() || boxMin <= 0f) return@Canvas
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
         val bodyBox = boxMin * 0.78f
@@ -357,23 +369,25 @@ fun AnimatedBotPreview(
                         }
                         if (plushAlpha > 0.01f) {
                             val plushDrawSize = drawSize * PlushAvatarCache.paddingRatio
-                            val plushImage = PlushAvatarCache.getOrCreatePlushBody(
-                                shape = shape,
-                                accentHex = accentHex,
-                                targetBodyPx = plushDrawSize
-                            )
-                            drawImage(
-                                image = plushImage,
-                                dstOffset = IntOffset(
-                                    (cx - plushDrawSize / 2f).roundToInt(),
-                                    (cy - plushDrawSize / 2f).roundToInt()
-                                ),
-                                dstSize = IntSize(
-                                    plushDrawSize.roundToInt().coerceAtLeast(1),
-                                    plushDrawSize.roundToInt().coerceAtLeast(1)
-                                ),
-                                alpha = plushAlpha
-                            )
+                            if (plushDrawSize.isFinite() && plushDrawSize > 0f) {
+                                val plushImage = PlushAvatarCache.getOrCreatePlushBody(
+                                    shape = shape,
+                                    accentHex = accentHex,
+                                    targetBodyPx = plushDrawSize
+                                )
+                                drawImage(
+                                    image = plushImage,
+                                    dstOffset = IntOffset(
+                                        (cx - plushDrawSize / 2f).roundToInt(),
+                                        (cy - plushDrawSize / 2f).roundToInt()
+                                    ),
+                                    dstSize = IntSize(
+                                        plushDrawSize.roundToInt().coerceAtLeast(1),
+                                        plushDrawSize.roundToInt().coerceAtLeast(1)
+                                    ),
+                                    alpha = plushAlpha
+                                )
+                            }
                         }
 
                         val (plushEyeBaseX, plushEyeBaseY, plushEyeTilt) = when (shape) {

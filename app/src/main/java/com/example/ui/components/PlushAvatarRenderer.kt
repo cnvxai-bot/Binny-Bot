@@ -54,16 +54,22 @@ object PlushAvatarCache {
         accentHex: Long,
         targetBodyPx: Float
     ): ImageBitmap {
+        val safeTargetPx = if (targetBodyPx.isFinite()) targetBodyPx else 112f
         val bucketPx = when {
-            targetBodyPx <= 115f -> 112
-            targetBodyPx <= 220f -> 208
+            safeTargetPx <= 115f -> 112
+            safeTargetPx <= 220f -> 208
             else -> 360
         }
-        val key = PlushBitmapKey(shape = shape, accentHex = accentHex, bucketPx = bucketPx)
+        val effectiveShape = if (shape == BotAvatarShape.GROUP_CLUSTER) {
+            BotAvatarShape.CIRCLE
+        } else {
+            shape
+        }
+        val key = PlushBitmapKey(shape = effectiveShape, accentHex = accentHex, bucketPx = bucketPx)
         cache.get(key)?.let { return it }
 
         val generated = renderPlushBodyBitmap(
-            shape = shape,
+            shape = effectiveShape,
             accentHex = accentHex,
             bitmapSize = bucketPx
         )
@@ -86,7 +92,12 @@ object PlushAvatarCache {
         val cx = size / 2f
         val cy = size / 2f
 
-        val coreComposePath = buildAvatarPath(shape = shape, width = coreSize, height = coreSize)
+        val effectiveShape = if (shape == BotAvatarShape.GROUP_CLUSTER) {
+            BotAvatarShape.CIRCLE
+        } else {
+            shape
+        }
+        val coreComposePath = buildAvatarPath(shape = effectiveShape, width = coreSize, height = coreSize)
         val coreAndroidPath = AndroidPath(coreComposePath.asAndroidPath()).apply {
             offset(offset, offset)
         }
@@ -101,7 +112,16 @@ object PlushAvatarCache {
 
         val bounds = RectF()
         coreAndroidPath.computeBounds(bounds, true)
-        val radius = maxOf(bounds.width(), bounds.height()) * 0.55f
+        if (bounds.width() <= 0f || bounds.height() <= 0f) {
+            coreAndroidPath.reset()
+            coreAndroidPath.set(
+                buildAvatarPath(shape = BotAvatarShape.CIRCLE, width = coreSize, height = coreSize).asAndroidPath()
+            )
+            coreAndroidPath.offset(offset, offset)
+            coreAndroidPath.computeBounds(bounds, true)
+        }
+        val rawRadius = maxOf(bounds.width(), bounds.height()) * 0.55f
+        val radius = rawRadius.takeIf { it.isFinite() && it > 0f } ?: (coreSize * 0.44f).coerceAtLeast(1f)
 
         val seed = shape.ordinal * 4999 + (accentHex xor (accentHex ushr 32)).toInt()
         val rng = Random(seed)
@@ -162,12 +182,13 @@ object PlushAvatarCache {
         // 2. Volumetric 3D sphere/shape fill with upper-left highlight & plush shadow base
         val lightCx = cx - coreSize * 0.14f
         val lightCy = cy - coreSize * 0.17f
+        val bodyGradientRadius = (radius * 1.15f).coerceAtLeast(1f)
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             shader = RadialGradient(
                 lightCx,
                 lightCy,
-                radius * 1.15f,
+                bodyGradientRadius,
                 intArrayOf(brightTint, midTint, baseArgb, deepShadow),
                 floatArrayOf(0f, 0.34f, 0.72f, 1f),
                 Shader.TileMode.CLAMP
@@ -218,12 +239,13 @@ object PlushAvatarCache {
         }
 
         // Soft velvet specular sheen near top-left crown
+        val sheenRadius = (coreSize * 0.42f).coerceAtLeast(1f)
         val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             shader = RadialGradient(
                 cx - coreSize * 0.16f,
                 cy - coreSize * 0.22f,
-                coreSize * 0.42f,
+                sheenRadius,
                 intArrayOf(
                     withAlpha(Color.White.toArgb(), 52),
                     withAlpha(brightTint, 18),
@@ -233,7 +255,7 @@ object PlushAvatarCache {
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(cx - coreSize * 0.16f, cy - coreSize * 0.22f, coreSize * 0.42f, sheenPaint)
+        canvas.drawCircle(cx - coreSize * 0.16f, cy - coreSize * 0.22f, sheenRadius, sheenPaint)
         canvas.restore()
 
         // 4. Crisp wispy topcoat edge hairs over the boundary for plush pom-pom softness
@@ -278,11 +300,12 @@ object PlushAvatarCache {
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = (size * 0.012f).coerceAtLeast(1f)
+            val rimBottom = if (bounds.bottom > bounds.top) bounds.bottom else bounds.top + 1f
             shader = LinearGradient(
                 cx,
                 bounds.top,
                 cx,
-                bounds.bottom,
+                rimBottom,
                 intArrayOf(
                     withAlpha(Color.White.toArgb(), 38),
                     withAlpha(baseArgb, 0)
@@ -304,6 +327,7 @@ internal fun DrawScope.drawPlushAmbientGlow(
     center: Offset = Offset(size.width / 2f, size.height / 2f),
     glowRadius: Float = size.minDimension * 0.72f
 ) {
+    if (!glowRadius.isFinite() || glowRadius <= 0f) return
     val accent = Color(accentHex)
     drawCircle(
         brush = Brush.radialGradient(
