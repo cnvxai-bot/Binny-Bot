@@ -165,15 +165,20 @@ fun BotAvatar(
             ),
             label = "bot_slow_phase"
         )
-        val aura by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1500, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "bot_aura_pulse"
-        )
+        val aura = if (isThinking) {
+            val auraState by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "bot_aura_pulse"
+            )
+            auraState
+        } else {
+            0f
+        }
         Triple(phase + seed * (2.0 * PI).toFloat(), slowPhase + seed * 4.2f, aura)
     } else {
         Triple(0f, 0f, 0f)
@@ -374,6 +379,25 @@ fun BotAvatar(
         Modifier
     }
 
+    val bodyScaleBase = if (showSelectionRing) 0.76f else 0.88f
+    val canvasPx = remember(size, density) { with(density) { size.toPx().coerceAtLeast(1f) } }
+    val cachedCorePath = remember(shape, canvasPx, bodyScaleBase) {
+        val coreSize = canvasPx * bodyScaleBase
+        buildAvatarPath(shape = shape, width = coreSize, height = coreSize).apply {
+            translate(Offset((canvasPx - coreSize) / 2f, (canvasPx - coreSize) / 2f))
+        }
+    }
+    val cachedOuterPath = remember(shape, canvasPx, showSelectionRing) {
+        if (showSelectionRing) {
+            val outerSize = canvasPx * 0.94f
+            buildAvatarPath(shape = shape, width = outerSize, height = outerSize).apply {
+                translate(Offset((canvasPx - outerSize) / 2f, (canvasPx - outerSize) / 2f))
+            }
+        } else {
+            null
+        }
+    }
+
     Canvas(
         modifier = modifier
             .size(size)
@@ -384,7 +408,6 @@ fun BotAvatar(
         val h = this.size.height
         val cx = w / 2f
         val cy = h / 2f
-        val bodyScaleBase = if (showSelectionRing) 0.76f else 0.88f
 
         val breath = if (animated) {
             1f + sin(phase) * (if (isThinking) 0.048f else 0.028f)
@@ -443,29 +466,11 @@ fun BotAvatar(
         translate(left = touchEyeX.value * w * 0.22f, top = bobY + touchEyeY.value * h * 0.18f) {
             scale(scaleX = sx, scaleY = sy, pivot = Offset(cx, cy)) {
                 rotate(degrees = totalAngle, pivot = Offset(cx, cy)) {
-                    val path = buildAvatarPath(
-                        shape = shape,
-                        width = w * bodyScaleBase,
-                        height = h * bodyScaleBase
-                    )
-                    path.translate(
-                        Offset(
-                            cx - (w * bodyScaleBase) / 2f,
-                            cy - (h * bodyScaleBase) / 2f
-                        )
-                    )
+                    val path = cachedCorePath
 
-                    if (showSelectionRing) {
-                        val outerPath = buildAvatarPath(
-                            shape = shape,
-                            width = w * 0.94f,
-                            height = h * 0.94f
-                        )
-                        outerPath.translate(
-                            Offset(cx - (w * 0.94f) / 2f, cy - (h * 0.94f) / 2f)
-                        )
+                    if (cachedOuterPath != null) {
                         drawPath(
-                            path = outerPath,
+                            path = cachedOuterPath,
                             color = fillColor,
                             style = Stroke(width = w * 0.055f)
                         )

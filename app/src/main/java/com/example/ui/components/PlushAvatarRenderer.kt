@@ -48,6 +48,7 @@ private data class PlushBitmapKey(
 object PlushAvatarCache {
 
     private val cache = object : LruCache<PlushBitmapKey, ImageBitmap>(140) {}
+    private val renderLock = Any()
 
     fun resolveBucketPx(targetBodyPx: Float): Int {
         val safeTargetPx = if (targetBodyPx.isFinite()) targetBodyPx else 112f
@@ -97,13 +98,16 @@ object PlushAvatarCache {
         val key = PlushBitmapKey(shape = effectiveShape, accentHex = accentHex, bucketPx = bucketPx)
         cache.get(key)?.let { return it }
 
-        val generated = renderPlushBodyBitmap(
-            shape = effectiveShape,
-            accentHex = accentHex,
-            bitmapSize = bucketPx
-        )
-        cache.put(key, generated)
-        return generated
+        synchronized(renderLock) {
+            cache.get(key)?.let { return it }
+            val generated = renderPlushBodyBitmap(
+                shape = effectiveShape,
+                accentHex = accentHex,
+                bitmapSize = bucketPx
+            )
+            cache.put(key, generated)
+            return generated
+        }
     }
 
     /** Exposed for deterministic unit/Robolectric tests without leaking Compose runtime assumptions. */
@@ -166,7 +170,7 @@ object PlushAvatarCache {
         val tan = FloatArray(2)
 
         // Soft outer down halo
-        val fringeSamples = (size * 1.45f).toInt().coerceIn(130, 420)
+        val fringeSamples = (size * 0.95f).toInt().coerceIn(90, 260)
         if (pathLen > 0f) {
             for (i in 0 until fringeSamples) {
                 val dist = pathLen * (i.toFloat() / fringeSamples)
@@ -227,10 +231,9 @@ object PlushAvatarCache {
 
         // 3. Multi-layered interior fur wisps clipped inside core + slight soft rim
         canvas.save()
-        val expandedClip = AndroidPath(coreAndroidPath)
-        canvas.clipPath(expandedClip)
+        canvas.clipPath(coreAndroidPath)
 
-        val wispCount = (size * 3.1f).toInt().coerceIn(220, 960)
+        val wispCount = (size * 1.9f).toInt().coerceIn(140, 540)
         val wispPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -289,7 +292,7 @@ object PlushAvatarCache {
 
         // 4. Crisp wispy topcoat edge hairs over the boundary for plush pom-pom softness
         if (pathLen > 0f) {
-            val edgeTufts = (size * 1.9f).toInt().coerceIn(160, 560)
+            val edgeTufts = (size * 1.15f).toInt().coerceIn(100, 340)
             for (i in 0 until edgeTufts) {
                 val dist = pathLen * (i.toFloat() / edgeTufts) + (rng.nextFloat() - 0.5f) * (pathLen / edgeTufts)
                 pathMeasure.getPosTan(((dist % pathLen) + pathLen) % pathLen, pos, tan)

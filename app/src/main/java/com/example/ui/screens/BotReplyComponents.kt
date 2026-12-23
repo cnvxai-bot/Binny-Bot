@@ -94,6 +94,13 @@ import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
 import com.example.ui.components.BotAvatar
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.Checklist
+import com.example.domain.model.MarkdownParser
+import com.example.ui.components.MarkdownContentView
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BotReplyBubble(
@@ -101,11 +108,15 @@ internal fun BotReplyBubble(
     transformState: MessageTransformState?,
     availableBots: List<BotThread>,
     onEditMessage: (Long, String) -> Unit,
-    onRefineMessage: (ChatMessage) -> Unit,
-    onRephraseMessage: (ChatMessage) -> Unit,
+    onEnhanceMessage: (ChatMessage) -> Unit,
+    onPlanMessage: (ChatMessage) -> Unit,
+    onRegenerateMessage: (ChatMessage) -> Unit,
+    onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit,
     onExplainReasoning: (ChatMessage) -> Unit,
     onForwardMessage: (ChatMessage, String, String, Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenCodeInDecompiler: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onRunCodeInConsole: ((String, String) -> Unit)? = null
 ) {
     val haptics = rememberWorkspaceHaptics()
     val reducedMotion = LocalReducedMotion.current
@@ -115,6 +126,7 @@ internal fun BotReplyBubble(
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showForwardDialog by remember { mutableStateOf(false) }
+    var showSaveSkillDialog by remember { mutableStateOf(false) }
 
     val thinkingText = remember(message.actionLabel) {
         MessageThinkingHelper.decodeThinkingAction(message.actionLabel)
@@ -150,6 +162,16 @@ internal fun BotReplyBubble(
         label = "bot_reply_menu_scale"
     )
 
+    val cardBorderColor by animateColorAsState(
+        targetValue = if (showMenu || isTransformingThis) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = if (reducedMotion) tween(0) else tween(180),
+        label = "bot_reply_border_color"
+    )
+
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start
@@ -159,12 +181,8 @@ internal fun BotReplyBubble(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
-                    width = 1.dp,
-                    color = if (showMenu || isTransformingThis) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
+                    width = if (showMenu || isTransformingThis) 1.5.dp else 1.dp,
+                    color = cardBorderColor
                 ),
                 modifier = Modifier
                     .widthIn(max = 620.dp)
@@ -388,10 +406,10 @@ internal fun BotReplyBubble(
                         }
                     }
 
-                    Text(
+                    MarkdownContentView(
                         text = displayedText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        onOpenCodeInDecompiler = onOpenCodeInDecompiler,
+                        onRunCodeInConsole = onRunCodeInConsole,
                         modifier = Modifier.padding(end = 10.dp)
                     )
                 }
@@ -411,15 +429,25 @@ internal fun BotReplyBubble(
                     showMenu = false
                     showThinking = !showThinking
                 },
-                onRefine = {
+                onEnhance = {
                     showMenu = false
                     haptics.tap()
-                    onRefineMessage(message)
+                    onEnhanceMessage(message)
                 },
-                onRephrase = {
+                onPlan = {
                     showMenu = false
                     haptics.tap()
-                    onRephraseMessage(message)
+                    onPlanMessage(message)
+                },
+                onRegenerate = {
+                    showMenu = false
+                    haptics.tap()
+                    onRegenerateMessage(message)
+                },
+                onSaveAsSkill = {
+                    showMenu = false
+                    haptics.tap()
+                    showSaveSkillDialog = true
                 },
                 onForward = {
                     showMenu = false
@@ -459,6 +487,17 @@ internal fun BotReplyBubble(
             onDismiss = { showForwardDialog = false }
         )
     }
+
+    if (showSaveSkillDialog) {
+        SaveWorkflowSkillDialog(
+            message = message,
+            onConfirm = { skillName, summary ->
+                onSaveWorkflowAsSkill(message, skillName, summary)
+                showSaveSkillDialog = false
+            },
+            onDismiss = { showSaveSkillDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -470,8 +509,10 @@ private fun BotReplyContextMenu(
     onDismiss: () -> Unit,
     onEditMessage: () -> Unit,
     onToggleThinking: () -> Unit,
-    onRefine: () -> Unit,
-    onRephrase: () -> Unit,
+    onEnhance: () -> Unit,
+    onPlan: () -> Unit,
+    onRegenerate: () -> Unit,
+    onSaveAsSkill: () -> Unit,
     onForward: () -> Unit,
     canForward: Boolean,
     onCopy: () -> Unit
@@ -518,15 +559,28 @@ private fun BotReplyContextMenu(
         DropdownMenuItem(
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.AutoFixHigh,
+                    imageVector = Icons.Outlined.AutoAwesome,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
             },
-            text = { Text(stringResource(R.string.bot_reply_action_refine)) },
+            text = { Text(stringResource(R.string.bot_reply_action_enhance)) },
             enabled = !isTransformDisabled,
-            onClick = onRefine,
-            modifier = Modifier.testTag("bot_reply_action_refine_$messageId")
+            onClick = onEnhance,
+            modifier = Modifier.testTag("bot_reply_action_enhance_$messageId")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Checklist,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_plan)) },
+            enabled = !isTransformDisabled,
+            onClick = onPlan,
+            modifier = Modifier.testTag("bot_reply_action_plan_$messageId")
         )
         DropdownMenuItem(
             leadingIcon = {
@@ -536,10 +590,22 @@ private fun BotReplyContextMenu(
                     modifier = Modifier.size(18.dp)
                 )
             },
-            text = { Text(stringResource(R.string.bot_reply_action_rephrase)) },
+            text = { Text(stringResource(R.string.bot_reply_action_regenerate)) },
             enabled = !isTransformDisabled,
-            onClick = onRephrase,
-            modifier = Modifier.testTag("bot_reply_action_rephrase_$messageId")
+            onClick = onRegenerate,
+            modifier = Modifier.testTag("bot_reply_action_regenerate_$messageId")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.BookmarkAdd,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_save_skill)) },
+            onClick = onSaveAsSkill,
+            modifier = Modifier.testTag("bot_reply_action_save_skill_$messageId")
         )
         DropdownMenuItem(
             leadingIcon = {
@@ -787,6 +853,97 @@ private fun ForwardMessageDialog(
                 modifier = Modifier.testTag("forward_confirm_button")
             ) {
                 Text("Forward")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    dismissWithTextCleanup(focus, keyboard, toolbar, onDismiss)
+                }
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun SaveWorkflowSkillDialog(
+    message: ChatMessage,
+    onConfirm: (skillName: String, summary: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val suggested = remember(message.content) { MarkdownParser.suggestSkillName(message.content) }
+    var skillName by remember(suggested) { mutableStateOf(suggested) }
+    var summary by remember { mutableStateOf("") }
+    val slugPreview = remember(skillName) { MarkdownParser.toSkillSlug(skillName) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val toolbar = LocalTextToolbar.current
+
+    AlertDialog(
+        onDismissRequest = {
+            dismissWithTextCleanup(focus, keyboard, toolbar, onDismiss)
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.BookmarkAdd,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.bot_reply_action_save_skill),
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            WithSafeTextToolbar {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = skillName,
+                        onValueChange = { skillName = it },
+                        label = { Text("Skill name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_skill_name_input")
+                    )
+                    OutlinedTextField(
+                        value = summary,
+                        onValueChange = { summary = it },
+                        label = { Text("Short description (optional)") },
+                        placeholder = { Text("When should this bot reuse this workflow?") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_skill_summary_input")
+                    )
+                    Text(
+                        text = "Saves to /skills/$slugPreview.md and bot Skills memory.",
+                        style = MonoSmallStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleaned = skillName.trim()
+                    if (cleaned.isNotEmpty()) {
+                        dismissWithTextCleanup(focus, keyboard, toolbar) {
+                            onConfirm(cleaned, summary)
+                        }
+                    }
+                },
+                enabled = skillName.isNotBlank(),
+                modifier = Modifier.testTag("save_skill_confirm_button")
+            ) {
+                Text("Save Skill")
             }
         },
         dismissButton = {

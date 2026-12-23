@@ -16,6 +16,8 @@ import java.util.Locale
 class SandboxedShellRunner(
     private val workspace: BotFileWorkspace
 ) {
+    var scriptRunner: SandboxedScriptRunner? = null
+
     fun execute(threadId: String, rawCommand: String): ShellCommandResult {
         val startNs = System.nanoTime()
         val trimmed = rawCommand.trim()
@@ -283,6 +285,31 @@ class SandboxedShellRunner(
                 .ifEmpty { "(no printable strings)" }
         }
 
+        "sh", "bash", "python", "python3" -> {
+            val runner = scriptRunner
+                ?: throw IllegalStateException("Script runner is not initialized in this sandbox.")
+            val language = if (cmd.startsWith("python")) "python" else "bash"
+            val inlineIdx = args.indexOf("-c")
+            val (code, scriptPath) = if (inlineIdx >= 0 && inlineIdx + 1 < args.size) {
+                args.subList(inlineIdx + 1, args.size).joinToString(" ") to null
+            } else {
+                val fileArg = args.firstOrNull { !it.startsWith("-") }
+                    ?: throw IllegalArgumentException("Usage: $cmd <script_file> or $cmd -c \"<code>\"")
+                val (relPath, scope) = resolveScopeAndPath(fileArg)
+                workspace.readFileText(threadId, relPath, scope) to relPath
+            }
+            val result = runner.runScript(
+                threadId = threadId,
+                language = language,
+                code = code,
+                scriptPath = scriptPath
+            )
+            if (!result.isSuccess) {
+                throw IllegalStateException(result.output)
+            }
+            result.output
+        }
+
         else -> throw IllegalArgumentException(
             "Unknown command '$cmd'. Type 'help' for supported sandbox commands."
         )
@@ -479,6 +506,7 @@ class SandboxedShellRunner(
                         touch, mkdir -p, rm, cp, mv, stat
               Text/RE:  echo, grep [-i], sort [-r], uniq, base64 [-d]
                         sha256, md5, hexdump [-n N], strings [-n N]
+              Scripts:  bash/sh <file|-c code>, python/python3 <file|-c code>
               System:   pwd, whoami, uname, date, env, help
               Syntax:   Supports pipes (|) and file redirection (> and >>)
         """.trimIndent()

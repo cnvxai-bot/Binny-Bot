@@ -67,7 +67,8 @@ object AgentToolProtocol {
         appendLine("After you receive <tool_result>, inspect the real output and either call another tool or give your final concise answer.")
         appendLine("Never invent or fake tool outputs. Only use tools when actually needed.")
         appendLine("Tools:")
-        appendLine("- run_command: args {command}. Runs a safe sandbox command in your workspace + /shared (ls, cat, grep, head, tail, wc, find, tree, mkdir, touch, rm, cp, mv, echo, sort, uniq, base64, sha256, md5, hexdump, strings, date, env, help; supports |, >, >>).")
+        appendLine("- run_command: args {command}. Runs a safe sandbox command in your workspace + /shared (ls, cat, grep, head, tail, wc, find, tree, mkdir, touch, rm, cp, mv, echo, sort, uniq, base64, sha256, md5, hexdump, strings, bash, python3, date, env, help; supports |, >, >>).")
+        appendLine("- run_script: args {language: \"bash\"|\"python\", path?, code?, save?}. Autonomously writes and executes a sandboxed Bash or Python-subset script (base64, hashlib, re, json, math, binascii, file open/read/write, loops, XOR) in your workspace to solve analysis tasks. When code is provided, saves to scripts/<name>.sh|.py unless save=\"false\".")
         appendLine("- browse_url: args {url}. Fetches a live public http/https webpage and returns clean text + links.")
         appendLine("- list_files: args {path?, scope?} where scope is \"bot\" or \"shared\".")
         appendLine("- read_file: args {path, scope?}.")
@@ -118,6 +119,7 @@ object AgentToolProtocol {
 
     fun describeToolStart(request: ToolCallRequest): String = when (request.tool) {
         "run_command" -> "Running: ${request.args["command"].orEmpty().take(48)}"
+        "run_script" -> "Running ${request.args["language"].orEmpty().ifBlank { "script" }} script…"
         "browse_url" -> "Browsing: ${request.args["url"].orEmpty().take(48)}"
         "read_file" -> "Reading ${request.args["path"].orEmpty()}"
         "write_file" -> "Writing ${request.args["path"].orEmpty()}"

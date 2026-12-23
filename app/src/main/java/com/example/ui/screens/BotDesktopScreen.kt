@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
@@ -57,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +77,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -132,7 +137,15 @@ fun BotDesktopScreen(
     onDeleteMemory: (Long) -> Unit,
     onClearToolLogs: () -> Unit,
     onSelectSpawnedBot: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialDecompilerSource: String = "",
+    initialDecompilerTrigger: Int = 0,
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit = { _, _, _, _ -> },
+    onClearScriptHistory: () -> Unit = {},
+    onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> },
+    initialScriptSource: String = "",
+    initialScriptLanguage: String = "python",
+    initialScriptTrigger: Int = 0
 ) {
     var phase by remember(thread.id, playConnectionIntro) {
         mutableStateOf(if (playConnectionIntro) ConnectionPhase.INTRO else ConnectionPhase.DESKTOP)
@@ -143,8 +156,11 @@ fun BotDesktopScreen(
     var showHelpDialog by remember { mutableStateOf(false) }
     var showStartMenu by remember { mutableStateOf(false) }
     var keyboardTrigger by remember { mutableIntStateOf(0) }
-    var decompilerSource by remember { mutableStateOf("") }
-    var decompilerTrigger by remember { mutableIntStateOf(0) }
+    var decompilerSource by remember(initialDecompilerTrigger) { mutableStateOf(initialDecompilerSource) }
+    var decompilerTrigger by remember(initialDecompilerTrigger) { mutableIntStateOf(initialDecompilerTrigger) }
+    var scriptSource by remember(initialScriptTrigger) { mutableStateOf(initialScriptSource) }
+    var scriptLanguage by remember(initialScriptTrigger) { mutableStateOf(initialScriptLanguage) }
+    var scriptTrigger by remember(initialScriptTrigger) { mutableIntStateOf(initialScriptTrigger) }
 
     // Window drag offset (normalized dp-space pixels inside desktop viewport)
     var windowOffset by remember { mutableStateOf(Offset.Zero) }
@@ -169,12 +185,13 @@ fun BotDesktopScreen(
             phase = ConnectionPhase.DESKTOP
             // Gently glide pointer to the active dock icon like the reference video
             pointerTarget = when (initialApp) {
-                DesktopApp.FILES -> Offset(0.36f, 0.94f)
-                DesktopApp.BROWSER -> Offset(0.42f, 0.94f)
-                DesktopApp.TERMINAL -> Offset(0.48f, 0.94f)
-                DesktopApp.HEX_EDITOR -> Offset(0.54f, 0.94f)
-                DesktopApp.DECOMPILER -> Offset(0.60f, 0.94f)
-                DesktopApp.MEMORY -> Offset(0.66f, 0.94f)
+                DesktopApp.FILES -> Offset(0.32f, 0.94f)
+                DesktopApp.BROWSER -> Offset(0.38f, 0.94f)
+                DesktopApp.TERMINAL -> Offset(0.44f, 0.94f)
+                DesktopApp.SCRIPT_CONSOLE -> Offset(0.50f, 0.94f)
+                DesktopApp.HEX_EDITOR -> Offset(0.56f, 0.94f)
+                DesktopApp.DECOMPILER -> Offset(0.62f, 0.94f)
+                DesktopApp.MEMORY -> Offset(0.68f, 0.94f)
             }
         }
     }
@@ -319,7 +336,7 @@ fun BotDesktopScreen(
                                 hasControl = hasControl,
                                 pointerFraction = animatedPointer,
                                 showStartMenu = showStartMenu,
-                                isBotBusy = isBotStreaming || computerState.isRunningCommand || computerState.isBrowsing,
+                                isBotBusy = isBotStreaming || computerState.isRunningCommand || computerState.isRunningScript || computerState.isBrowsing,
                                 computerState = computerState,
                                 memories = memories,
                                 toolLogs = toolLogs,
@@ -330,12 +347,13 @@ fun BotDesktopScreen(
                                     windowOffset = Offset.Zero
                                     showStartMenu = false
                                     pointerTarget = when (app) {
-                                        DesktopApp.FILES -> Offset(0.36f, 0.94f)
-                                        DesktopApp.BROWSER -> Offset(0.42f, 0.94f)
-                                        DesktopApp.TERMINAL -> Offset(0.48f, 0.94f)
-                                        DesktopApp.HEX_EDITOR -> Offset(0.54f, 0.94f)
-                                        DesktopApp.DECOMPILER -> Offset(0.60f, 0.94f)
-                                        DesktopApp.MEMORY -> Offset(0.66f, 0.94f)
+                                        DesktopApp.FILES -> Offset(0.32f, 0.94f)
+                                        DesktopApp.BROWSER -> Offset(0.38f, 0.94f)
+                                        DesktopApp.TERMINAL -> Offset(0.44f, 0.94f)
+                                        DesktopApp.SCRIPT_CONSOLE -> Offset(0.50f, 0.94f)
+                                        DesktopApp.HEX_EDITOR -> Offset(0.56f, 0.94f)
+                                        DesktopApp.DECOMPILER -> Offset(0.62f, 0.94f)
+                                        DesktopApp.MEMORY -> Offset(0.68f, 0.94f)
                                     }
                                 },
                                 onToggleStartMenu = { showStartMenu = !showStartMenu },
@@ -374,6 +392,18 @@ fun BotDesktopScreen(
                                     decompilerSource = src
                                     decompilerTrigger++
                                     activeApp = DesktopApp.DECOMPILER
+                                },
+                                scriptSource = scriptSource,
+                                scriptLanguage = scriptLanguage,
+                                scriptTrigger = scriptTrigger,
+                                onRunScript = onRunScript,
+                                onClearScriptHistory = onClearScriptHistory,
+                                onLoadScriptFile = onLoadScriptFile,
+                                onOpenScriptsWithSource = { lang, src ->
+                                    scriptLanguage = lang
+                                    scriptSource = src
+                                    scriptTrigger++
+                                    activeApp = DesktopApp.SCRIPT_CONSOLE
                                 },
                                 onBrowseUrl = onBrowseUrl,
                                 onAddMemory = onAddMemory,
@@ -491,11 +521,11 @@ fun BotDesktopScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "This isolated computer gives ${thread.title} its own terminal, persistent files (Bot & Shared), a safe HTTP/HTTPS browser, Hex Editor, Decompiler, and memories.",
+                        "This isolated computer gives ${thread.title} its own terminal, Python & Bash script console, persistent files (Bot & Shared), a safe HTTP/HTTPS browser, Hex Editor, Decompiler, and memories.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "• Tap taskbar icons to open Terminal, Browser, Files, Hex Editor, Decompiler, or Memory.\n• Drag windows by the title bar or maximize them.\n• Use 'Take control' to type commands directly or move the desktop cursor.",
+                        "• Tap taskbar icons to open Terminal, Scripts, Browser, Files, Hex Editor, Decompiler, or Memory.\n• Drag windows by the title bar or maximize them.\n• Use 'Take control' to type commands directly or move the desktop cursor.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -550,6 +580,13 @@ private fun LiveDesktopFrame(
     decompilerSource: String,
     decompilerTrigger: Int,
     onOpenDecompilerWithSource: (String) -> Unit,
+    scriptSource: String,
+    scriptLanguage: String,
+    scriptTrigger: Int,
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit,
+    onClearScriptHistory: () -> Unit,
+    onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit,
+    onOpenScriptsWithSource: (language: String, code: String) -> Unit,
     onBrowseUrl: (String) -> Unit,
     onAddMemory: (String, String, String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
@@ -604,8 +641,12 @@ private fun LiveDesktopFrame(
                         .fillMaxSize()
                         .padding(bottom = 44.dp)
                 } else {
-                    val winWidthFraction = if (activeApp == DesktopApp.BROWSER || activeApp == DesktopApp.HEX_EDITOR || activeApp == DesktopApp.DECOMPILER) 0.97f else 0.92f
-                    val winHeightFraction = if (activeApp == DesktopApp.BROWSER || activeApp == DesktopApp.HEX_EDITOR || activeApp == DesktopApp.DECOMPILER) 0.90f else 0.78f
+                    val isWideApp = activeApp == DesktopApp.BROWSER ||
+                        activeApp == DesktopApp.HEX_EDITOR ||
+                        activeApp == DesktopApp.DECOMPILER ||
+                        activeApp == DesktopApp.SCRIPT_CONSOLE
+                    val winWidthFraction = if (isWideApp) 0.97f else 0.92f
+                    val winHeightFraction = if (isWideApp) 0.90f else 0.78f
                     Modifier
                         .align(Alignment.Center)
                         .padding(bottom = 36.dp)
@@ -621,6 +662,7 @@ private fun LiveDesktopFrame(
                 val isLight = activeApp == DesktopApp.TERMINAL || activeApp == DesktopApp.BROWSER
                 val title = when (activeApp) {
                     DesktopApp.TERMINAL -> "Terminal — $botSlug@sandbox"
+                    DesktopApp.SCRIPT_CONSOLE -> "Script Console — Python & Bash"
                     DesktopApp.BROWSER -> computerState.browserResult?.title ?: "New Tab — BinnyLab Browser"
                     DesktopApp.FILES -> "Library — ${computerState.fileScope.label}"
                     DesktopApp.HEX_EDITOR -> "Hex Editor — ${computerState.hexFile?.filePath ?: "Bytecode"}"
@@ -649,6 +691,18 @@ private fun LiveDesktopFrame(
                             onTakeControl = onTakeControl
                         )
 
+                        DesktopApp.SCRIPT_CONSOLE -> ScriptConsolePanel(
+                            computerState = computerState,
+                            initialSource = scriptSource,
+                            initialLanguage = scriptLanguage,
+                            sourceTriggerKey = scriptTrigger,
+                            onRunScript = onRunScript,
+                            onSaveScript = onSaveFile,
+                            onLoadWorkspaceScript = onLoadScriptFile,
+                            onClearOutput = onClearScriptHistory,
+                            onAskBot = onAskBotAboutHexSlice
+                        )
+
                         DesktopApp.BROWSER -> DesktopBrowserContent(
                             computerState = computerState,
                             onBrowseUrl = onBrowseUrl
@@ -666,7 +720,8 @@ private fun LiveDesktopFrame(
                                 onOpenHexFile(path, scope)
                                 onSelectApp(DesktopApp.HEX_EDITOR)
                             },
-                            onOpenInDecompiler = onOpenDecompilerWithSource
+                            onOpenInDecompiler = onOpenDecompilerWithSource,
+                            onRunInScriptConsole = onOpenScriptsWithSource
                         )
 
                         DesktopApp.HEX_EDITOR -> HexEditorPanel(
@@ -708,13 +763,22 @@ private fun LiveDesktopFrame(
                     .height(44.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Centered Dock Icons
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Scrollable Dock Icons so narrow phones never overlap the clock
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
                     ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
                         Box {
                             TaskbarIconButton(
                                 isSelected = showStartMenu,
@@ -739,6 +803,7 @@ private fun LiveDesktopFrame(
                                         leadingIcon = {
                                             val icon = when (app) {
                                                 DesktopApp.TERMINAL -> Icons.Outlined.Terminal
+                                                DesktopApp.SCRIPT_CONSOLE -> Icons.Outlined.PlayCircleOutline
                                                 DesktopApp.BROWSER -> Icons.Outlined.Apps
                                                 DesktopApp.FILES -> Icons.Outlined.Folder
                                                 DesktopApp.HEX_EDITOR -> Icons.Outlined.DataObject
@@ -799,6 +864,20 @@ private fun LiveDesktopFrame(
                         }
 
                         TaskbarIconButton(
+                            isSelected = activeApp == DesktopApp.SCRIPT_CONSOLE,
+                            contentDescription = "Script Console",
+                            onClick = { onSelectApp(DesktopApp.SCRIPT_CONSOLE) },
+                            modifier = Modifier.testTag("taskbar_script_console")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayCircleOutline,
+                                contentDescription = null,
+                                tint = Color(0xFFFFB74D),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        TaskbarIconButton(
                             isSelected = activeApp == DesktopApp.HEX_EDITOR,
                             contentDescription = "Hex Editor",
                             onClick = { onSelectApp(DesktopApp.HEX_EDITOR) },
@@ -839,13 +918,12 @@ private fun LiveDesktopFrame(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                        }
                     }
 
                     // Right-side Taskbar Clock & Live Status Dot
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 10.dp),
+                        modifier = Modifier.padding(end = 10.dp, start = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -897,10 +975,11 @@ private fun TaskbarIconButton(
         verticalArrangement = Arrangement.Center,
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .width(40.dp)
+            .width(36.dp)
             .height(40.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+            .semantics { this.contentDescription = contentDescription }
             .clickable(onClick = onClick)
     ) {
         content()

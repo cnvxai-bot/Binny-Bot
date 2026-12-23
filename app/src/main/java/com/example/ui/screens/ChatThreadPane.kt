@@ -109,9 +109,14 @@ import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.theme.MonoCodeStyle
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Stop
+import com.example.domain.model.BotMemory
 import com.example.domain.model.ChatCollaborationHelper
+import com.example.domain.model.CustomSlashTemplate
+import com.example.domain.model.ReportFormat
 import com.example.domain.model.SlashCommandAction
 import com.example.domain.model.SlashCommandItem
+import com.example.ui.components.MarkdownContentView
 import com.example.ui.viewmodel.AiStreamState
 import com.example.ui.viewmodel.MessageTransformState
 
@@ -148,13 +153,25 @@ fun ChatThreadPane(
     autoScrollStreaming: Boolean = true,
     messageTransformState: MessageTransformState? = null,
     onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
-    onRefineBotMessage: (ChatMessage) -> Unit = {},
-    onRephraseBotMessage: (ChatMessage) -> Unit = {},
+    onEnhanceBotMessage: (ChatMessage) -> Unit = {},
+    onPlanBotMessage: (ChatMessage) -> Unit = {},
+    onRegenerateBotMessage: (ChatMessage) -> Unit = {},
+    onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit = { _, _, _ -> },
     onExplainBotReasoning: (ChatMessage) -> Unit = {},
     availableBots: List<BotThread> = emptyList(),
-    onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> }
+    onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onStopGenerating: () -> Unit = {},
+    onOpenCodeInDecompiler: (String) -> Unit = {},
+    onRunCodeInConsole: ((String, String) -> Unit)? = null,
+    customSlashTemplates: List<CustomSlashTemplate> = emptyList(),
+    botSkills: List<BotMemory> = emptyList(),
+    onSaveCustomTemplate: (CustomSlashTemplate) -> Unit = {},
+    onDeleteCustomTemplate: (String) -> Unit = {},
+    onDeleteBotSkill: (Long) -> Unit = {},
+    onExportReport: (ReportFormat) -> Unit = {}
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
+    var showTemplateManager by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val reducedMotion = LocalReducedMotion.current
     val haptics = rememberWorkspaceHaptics()
@@ -376,6 +393,32 @@ fun ChatThreadPane(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_manage_templates)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            showTemplateManager = true
+                        },
+                        modifier = Modifier.testTag("header_manage_templates_button")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_export_markdown)) },
+                        enabled = activeThread != null,
+                        onClick = {
+                            showOverflowMenu = false
+                            onExportReport(ReportFormat.MARKDOWN)
+                        },
+                        modifier = Modifier.testTag("header_export_md_button")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_export_json)) },
+                        enabled = activeThread != null,
+                        onClick = {
+                            showOverflowMenu = false
+                            onExportReport(ReportFormat.JSON)
+                        },
+                        modifier = Modifier.testTag("header_export_json_button")
+                    )
+                    DropdownMenuItem(
                         text = {
                             Text(
                                 text = stringResource(R.string.menu_clear_thread),
@@ -456,10 +499,14 @@ fun ChatThreadPane(
                             transformState = messageTransformState,
                             availableBots = availableBots.filter { it.id != activeThread?.id },
                             onEditBotMessage = onEditBotMessage,
-                            onRefineBotMessage = onRefineBotMessage,
-                            onRephraseBotMessage = onRephraseBotMessage,
+                            onEnhanceBotMessage = onEnhanceBotMessage,
+                            onPlanBotMessage = onPlanBotMessage,
+                            onRegenerateBotMessage = onRegenerateBotMessage,
+                            onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                             onExplainBotReasoning = onExplainBotReasoning,
                             onForwardBotMessage = onForwardBotMessage,
+                            onOpenCodeInDecompiler = onOpenCodeInDecompiler,
+                            onRunCodeInConsole = onRunCodeInConsole,
                             onDetailsClick = onOpenSettings,
                             onOpenSpawnedBot = onOpenSpawnedBot,
                             modifier = itemAnimModifier
@@ -469,17 +516,21 @@ fun ChatThreadPane(
                     if (aiState is AiStreamState.Loading) {
                         item(key = "ai_loading_indicator", contentType = "streaming") {
                             StreamingStatusBubble(
-                                botName = activeThread?.title ?: "Gemini",
+                                botName = activeThread?.title ?: "Assistant",
                                 text = null,
-                                statusLabel = null
+                                statusLabel = null,
+                                onOpenCodeInDecompiler = onOpenCodeInDecompiler,
+                                onRunCodeInConsole = onRunCodeInConsole
                             )
                         }
                     } else if (streamingState != null) {
                         item(key = "ai_streaming_bubble", contentType = "streaming") {
                             StreamingStatusBubble(
-                                botName = activeThread?.title ?: "Gemini",
+                                botName = activeThread?.title ?: "Assistant",
                                 text = streamingText,
-                                statusLabel = streamingState.statusLabel
+                                statusLabel = streamingState.statusLabel,
+                                onOpenCodeInDecompiler = onOpenCodeInDecompiler,
+                                onRunCodeInConsole = onRunCodeInConsole
                             )
                         }
                     }
@@ -705,9 +756,13 @@ fun ChatThreadPane(
         val activeSlashQuery = remember(inputText) {
             ChatCollaborationHelper.findActiveSlashQuery(inputText)
         }
-        val slashMatches = remember(activeSlashQuery) {
+        val slashMatches = remember(activeSlashQuery, customSlashTemplates, botSkills) {
             if (activeSlashQuery != null) {
-                ChatCollaborationHelper.matchSlashCommands(activeSlashQuery)
+                ChatCollaborationHelper.matchSlashCommands(
+                    query = activeSlashQuery,
+                    customTemplates = customSlashTemplates,
+                    botSkills = botSkills
+                )
             } else {
                 emptyList()
             }
@@ -733,7 +788,11 @@ fun ChatThreadPane(
             }
         }
         val dispatchComposerSubmit: () -> Unit = {
-            val exactAction = ChatCollaborationHelper.findExactSlashCommand(inputText)
+            val exactAction = ChatCollaborationHelper.findExactSlashCommand(
+                rawInput = inputText,
+                customTemplates = customSlashTemplates,
+                botSkills = botSkills
+            )
             if (exactAction != null && exactAction.action != SlashCommandAction.INSERT_TEMPLATE) {
                 handleSelectSlashCommand(exactAction)
             } else if (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) {
@@ -756,8 +815,24 @@ fun ChatThreadPane(
             visible = activeSlashQuery != null,
             commands = slashMatches,
             maxWidth = contentMaxWidth,
-            onSelectCommand = handleSelectSlashCommand
+            onSelectCommand = handleSelectSlashCommand,
+            onManageTemplates = {
+                haptics.selectionTick()
+                showTemplateManager = true
+            }
         )
+
+        if (showTemplateManager) {
+            SlashTemplateManagerDialog(
+                customTemplates = customSlashTemplates,
+                botSkills = botSkills,
+                onSaveTemplate = onSaveCustomTemplate,
+                onDeleteTemplate = onDeleteCustomTemplate,
+                onDeleteSkill = onDeleteBotSkill,
+                onRunPrompt = { prompt -> inputText = prompt },
+                onDismiss = { showTemplateManager = false }
+            )
+        }
 
         // Bottom Composer Row: Standalone Circular "+" + Pill Input ("Ask <BotName>") with Slash button & Send arrow
         Row(
@@ -857,19 +932,20 @@ fun ChatThreadPane(
                         )
                     }
 
+                    val isGenerating = aiState is AiStreamState.Loading || streamingState != null
                     val canSend = (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) &&
-                        aiState !is AiStreamState.Loading && !isInspectingApk
+                        !isGenerating && !isInspectingApk
                     val sendBg by animateColorAsState(
-                        targetValue = if (canSend) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        targetValue = when {
+                            isGenerating -> MaterialTheme.colorScheme.errorContainer
+                            canSend -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
                         },
                         animationSpec = if (reducedMotion) tween(0) else tween(180),
                         label = "send_button_bg"
                     )
                     val sendScale by animateFloatAsState(
-                        targetValue = if (canSend) 1f else 0.92f,
+                        targetValue = if (canSend || isGenerating) 1f else 0.92f,
                         animationSpec = if (reducedMotion) {
                             tween(0)
                         } else {
@@ -879,13 +955,18 @@ fun ChatThreadPane(
                     )
                     IconButton(
                         onClick = {
-                            if (canSend) {
+                            if (isGenerating) {
+                                haptics.longPressConfirm()
+                                onStopGenerating()
+                            } else if (canSend) {
                                 haptics.tap()
                                 dispatchComposerSubmit()
                             }
                         },
-                        enabled = canSend,
-                        modifier = Modifier.testTag("composer_send_button")
+                        enabled = isGenerating || canSend,
+                        modifier = Modifier.testTag(
+                            if (isGenerating) "composer_stop_button" else "composer_send_button"
+                        )
                     ) {
                         Box(
                             modifier = Modifier
@@ -898,23 +979,34 @@ fun ChatThreadPane(
                                 .background(sendBg),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isTriageRunning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowUpward,
-                                    contentDescription = stringResource(R.string.cd_send_message),
-                                    tint = if (canSend) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            when {
+                                isGenerating -> {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Stop,
+                                        contentDescription = stringResource(R.string.cd_stop_generating),
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                isTriageRunning -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowUpward,
+                                        contentDescription = stringResource(R.string.cd_send_message),
+                                        tint = if (canSend) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -930,10 +1022,14 @@ private fun ChatMessageRow(
     transformState: MessageTransformState?,
     availableBots: List<BotThread>,
     onEditBotMessage: (Long, String) -> Unit,
-    onRefineBotMessage: (ChatMessage) -> Unit,
-    onRephraseBotMessage: (ChatMessage) -> Unit,
+    onEnhanceBotMessage: (ChatMessage) -> Unit,
+    onPlanBotMessage: (ChatMessage) -> Unit,
+    onRegenerateBotMessage: (ChatMessage) -> Unit,
+    onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit,
     onExplainBotReasoning: (ChatMessage) -> Unit,
     onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit,
+    onOpenCodeInDecompiler: (String) -> Unit,
+    onRunCodeInConsole: ((String, String) -> Unit)? = null,
     onDetailsClick: () -> Unit,
     onOpenSpawnedBot: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -981,10 +1077,14 @@ private fun ChatMessageRow(
                 transformState = transformState,
                 availableBots = availableBots,
                 onEditMessage = onEditBotMessage,
-                onRefineMessage = onRefineBotMessage,
-                onRephraseMessage = onRephraseBotMessage,
+                onEnhanceMessage = onEnhanceBotMessage,
+                onPlanMessage = onPlanBotMessage,
+                onRegenerateMessage = onRegenerateBotMessage,
+                onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                 onExplainReasoning = onExplainBotReasoning,
                 onForwardMessage = onForwardBotMessage,
+                onOpenCodeInDecompiler = onOpenCodeInDecompiler,
+                onRunCodeInConsole = onRunCodeInConsole,
                 modifier = modifier
             )
         }
@@ -1152,12 +1252,14 @@ private fun ToolExecutionCard(
 private fun StreamingStatusBubble(
     botName: String,
     text: String?,
-    statusLabel: String?
+    statusLabel: String?,
+    onOpenCodeInDecompiler: (String) -> Unit,
+    onRunCodeInConsole: ((String, String) -> Unit)? = null
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
         modifier = Modifier.widthIn(max = 620.dp)
     ) {
         Column(
@@ -1180,10 +1282,10 @@ private fun StreamingStatusBubble(
                 )
             }
             if (!text.isNullOrEmpty()) {
-                Text(
+                MarkdownContentView(
                     text = text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    onOpenCodeInDecompiler = onOpenCodeInDecompiler,
+                    onRunCodeInConsole = onRunCodeInConsole
                 )
             }
         }

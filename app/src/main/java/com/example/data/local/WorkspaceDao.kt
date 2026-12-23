@@ -86,6 +86,9 @@ interface WorkspaceDao {
     @Query("SELECT * FROM bot_memories WHERE threadId = :threadId ORDER BY updatedAt DESC")
     fun observeMemories(threadId: String): Flow<List<BotMemoryEntity>>
 
+    @Query("SELECT * FROM bot_memories ORDER BY updatedAt DESC")
+    fun observeAllMemories(): Flow<List<BotMemoryEntity>>
+
     @Query("SELECT * FROM bot_memories WHERE threadId = :threadId ORDER BY updatedAt DESC")
     suspend fun getMemoriesSnapshot(threadId: String): List<BotMemoryEntity>
 

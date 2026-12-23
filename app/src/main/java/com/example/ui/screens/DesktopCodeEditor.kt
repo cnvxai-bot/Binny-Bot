@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -69,7 +70,8 @@ internal fun DesktopCodeEditorView(
     onSave: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onOpenInHex: (String, FileScope) -> Unit,
-    onOpenInDecompiler: (String) -> Unit
+    onOpenInDecompiler: (String) -> Unit,
+    onRunInScriptConsole: (String, String) -> Unit = { _, _ -> }
 ) {
     val editorKey = "${creatingNew}_${openFilePath.orEmpty()}"
     var draftPath by remember(editorKey) { mutableStateOf(openFilePath.orEmpty()) }
@@ -138,6 +140,22 @@ internal fun DesktopCodeEditorView(
                 )
             }
             if (!creatingNew && openFilePath != null) {
+                if (detectedLanguage == CodeLanguage.PYTHON || detectedLanguage == CodeLanguage.SHELL) {
+                    IconButton(
+                        onClick = {
+                            val langTag = if (detectedLanguage == CodeLanguage.PYTHON) "python" else "bash"
+                            onRunInScriptConsole(langTag, draftContent)
+                        },
+                        modifier = Modifier.testTag("code_editor_run_script_button")
+                    ) {
+                        Icon(
+                            Icons.Outlined.PlayArrow,
+                            contentDescription = "Run in Script Console",
+                            tint = Color(0xFF69F0AE),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { onOpenInDecompiler(draftContent) },
                     modifier = Modifier.testTag("code_editor_decompiler_button")

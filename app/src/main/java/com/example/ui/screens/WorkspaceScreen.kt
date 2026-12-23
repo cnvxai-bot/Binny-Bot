@@ -83,10 +83,19 @@ fun WorkspaceScreen(
     onUpsertSectionWorkflow: (com.example.domain.model.SectionWorkflow) -> Unit = {},
     onRenameCustomSection: (String, String) -> Unit = { _, _ -> },
     onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
-    onRefineBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onRephraseBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onEnhanceBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onPlanBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onRegenerateBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onSaveWorkflowAsSkill: (com.example.domain.model.ChatMessage, String, String) -> Unit = { _, _, _ -> },
     onExplainBotReasoning: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onForwardBotMessage: (com.example.domain.model.ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> }
+    onForwardBotMessage: (com.example.domain.model.ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onStopGenerating: () -> Unit = {},
+    onSaveCustomTemplate: (com.example.domain.model.CustomSlashTemplate) -> Unit = {},
+    onDeleteCustomTemplate: (String) -> Unit = {},
+    onExportReport: (com.example.domain.model.ReportFormat) -> Unit = {},
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit = { _, _, _, _ -> },
+    onClearScriptHistory: () -> Unit = {},
+    onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> }
 ) {
     var showNotifications by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
@@ -97,6 +106,11 @@ fun WorkspaceScreen(
     var showDesktopScreen by remember { mutableStateOf(false) }
     var desktopInitialApp by remember { mutableStateOf(DesktopApp.TERMINAL) }
     var desktopPlayIntro by remember { mutableStateOf(true) }
+    var desktopDecompilerSource by remember { mutableStateOf("") }
+    var desktopDecompilerTrigger by remember { mutableStateOf(0) }
+    var desktopScriptSource by remember { mutableStateOf("") }
+    var desktopScriptLanguage by remember { mutableStateOf("python") }
+    var desktopScriptTrigger by remember { mutableStateOf(0) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -219,11 +233,35 @@ fun WorkspaceScreen(
                         autoScrollStreaming = uiState.autoScrollStreaming,
                         messageTransformState = uiState.messageTransformState,
                         onEditBotMessage = onEditBotMessage,
-                        onRefineBotMessage = onRefineBotMessage,
-                        onRephraseBotMessage = onRephraseBotMessage,
+                        onEnhanceBotMessage = onEnhanceBotMessage,
+                        onPlanBotMessage = onPlanBotMessage,
+                        onRegenerateBotMessage = onRegenerateBotMessage,
+                        onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                         onExplainBotReasoning = onExplainBotReasoning,
                         availableBots = uiState.threads,
-                        onForwardBotMessage = onForwardBotMessage
+                        onForwardBotMessage = onForwardBotMessage,
+                        onStopGenerating = onStopGenerating,
+                        onOpenCodeInDecompiler = { snippet ->
+                            desktopDecompilerSource = snippet
+                            desktopDecompilerTrigger++
+                            desktopInitialApp = DesktopApp.DECOMPILER
+                            desktopPlayIntro = false
+                            showDesktopScreen = true
+                        },
+                        onRunCodeInConsole = { lang, code ->
+                            desktopScriptLanguage = lang
+                            desktopScriptSource = code
+                            desktopScriptTrigger++
+                            desktopInitialApp = DesktopApp.SCRIPT_CONSOLE
+                            desktopPlayIntro = false
+                            showDesktopScreen = true
+                        },
+                        customSlashTemplates = uiState.customSlashTemplates,
+                        botSkills = uiState.activeMemories.filter { it.category.equals("skill", ignoreCase = true) },
+                        onSaveCustomTemplate = onSaveCustomTemplate,
+                        onDeleteCustomTemplate = onDeleteCustomTemplate,
+                        onDeleteBotSkill = onDeleteBotMemory,
+                        onExportReport = onExportReport
                     )
                 }
             }
@@ -341,11 +379,35 @@ fun WorkspaceScreen(
                     autoScrollStreaming = uiState.autoScrollStreaming,
                     messageTransformState = uiState.messageTransformState,
                     onEditBotMessage = onEditBotMessage,
-                    onRefineBotMessage = onRefineBotMessage,
-                    onRephraseBotMessage = onRephraseBotMessage,
+                    onEnhanceBotMessage = onEnhanceBotMessage,
+                    onPlanBotMessage = onPlanBotMessage,
+                    onRegenerateBotMessage = onRegenerateBotMessage,
+                    onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                     onExplainBotReasoning = onExplainBotReasoning,
                     availableBots = uiState.threads,
-                    onForwardBotMessage = onForwardBotMessage
+                    onForwardBotMessage = onForwardBotMessage,
+                    onStopGenerating = onStopGenerating,
+                    onOpenCodeInDecompiler = { snippet ->
+                        desktopDecompilerSource = snippet
+                        desktopDecompilerTrigger++
+                        desktopInitialApp = DesktopApp.DECOMPILER
+                        desktopPlayIntro = false
+                        showDesktopScreen = true
+                    },
+                    onRunCodeInConsole = { lang, code ->
+                        desktopScriptLanguage = lang
+                        desktopScriptSource = code
+                        desktopScriptTrigger++
+                        desktopInitialApp = DesktopApp.SCRIPT_CONSOLE
+                        desktopPlayIntro = false
+                        showDesktopScreen = true
+                    },
+                    customSlashTemplates = uiState.customSlashTemplates,
+                    botSkills = uiState.activeMemories.filter { it.category.equals("skill", ignoreCase = true) },
+                    onSaveCustomTemplate = onSaveCustomTemplate,
+                    onDeleteCustomTemplate = onDeleteCustomTemplate,
+                    onDeleteBotSkill = onDeleteBotMemory,
+                    onExportReport = onExportReport
                 )
             }
         }
@@ -492,7 +554,15 @@ fun WorkspaceScreen(
                 onSelectThread(id)
                 showDesktopScreen = false
             },
-            onDismiss = { showDesktopScreen = false }
+            onDismiss = { showDesktopScreen = false },
+            initialDecompilerSource = desktopDecompilerSource,
+            initialDecompilerTrigger = desktopDecompilerTrigger,
+            onRunScript = onRunScript,
+            onClearScriptHistory = onClearScriptHistory,
+            onLoadScriptFile = onLoadScriptFile,
+            initialScriptSource = desktopScriptSource,
+            initialScriptLanguage = desktopScriptLanguage,
+            initialScriptTrigger = desktopScriptTrigger
         )
     }
 }

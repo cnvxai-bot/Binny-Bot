@@ -912,7 +912,7 @@ private fun CompactSectionBotRow(
                     size = 26.dp,
                     style = thread.avatarStyle,
                     tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
-                    animated = true,
+                    animated = isThinking,
                     isThinking = isThinking,
                     externalReactionTrigger = bounceCount,
                     onAvatarLongPress = {

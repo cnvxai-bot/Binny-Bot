@@ -11,6 +11,7 @@ import com.example.data.ai.GeminiWorkspaceService
 import com.example.data.ai.OpenAiCompatibleService
 import com.example.data.apk.ApkInspectorService
 import com.example.data.computer.BotFileWorkspace
+import com.example.data.computer.ScriptExecutionResult
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureCredentialStore
 import com.example.data.local.WorkspaceDatabase
@@ -24,13 +25,16 @@ import com.example.domain.model.BotReplyTransformMode
 import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
 import com.example.domain.model.EngineSource
+import com.example.domain.model.ExportedReport
 import com.example.domain.model.FileScope
 import com.example.domain.model.GEMINI_OVERRIDE_PREFIX
 import com.example.domain.model.GeminiModelTier
 import com.example.domain.model.InstalledAppInfo
+import com.example.domain.model.ReportFormat
 import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.ToolExecutionLog
@@ -43,6 +47,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,6 +112,8 @@ data class HexEditorFileState(
 data class ComputerUiState(
     val terminalHistory: List<ShellCommandResult> = emptyList(),
     val isRunningCommand: Boolean = false,
+    val scriptHistory: List<ScriptExecutionResult> = emptyList(),
+    val isRunningScript: Boolean = false,
     val fileScope: FileScope = FileScope.BOT,
     val workspaceFiles: List<WorkspaceFileEntry> = emptyList(),
     val openFilePath: String? = null,
@@ -252,6 +259,9 @@ data class WorkspaceUiState(
     val botSectionAssignments: Map<String, String> = emptyMap(),
     val botEndpointAssignments: Map<String, String> = emptyMap(),
     val sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
+    val customSlashTemplates: List<CustomSlashTemplate> = emptyList(),
+    val memoryCountsByThread: Map<String, Int> = emptyMap(),
+    val skillCountsByThread: Map<String, Int> = emptyMap(),
     val hapticsEnabled: Boolean = true,
     val reducedMotion: Boolean = false,
     val autoScrollStreaming: Boolean = true,
@@ -281,6 +291,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val searchQueryFlow = MutableStateFlow("")
     private val isSearchVisibleFlow = MutableStateFlow(false)
     private val aiStateFlow = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
+    private var activeStreamJob: Job? = null
     private val isTriageRunningFlow = MutableStateFlow(false)
     private val messageTransformFlow = MutableStateFlow<MessageTransformState?>(null)
     private val attachedImageFlow = MutableStateFlow<Bitmap?>(null)
@@ -303,6 +314,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    private val _shareReportEvents = MutableSharedFlow<ExportedReport>(extraBufferCapacity = 2)
+    val shareReportEvents: SharedFlow<ExportedReport> = _shareReportEvents.asSharedFlow()
 
     private val activeThreadIdFlow = repository.preferences
         .map { it.activeThreadId }
@@ -353,14 +367,35 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         ApkBundle(attachedApk, isInspecting, installedApps, isLoadingApps, showSystem)
     }
 
+    private val allMemoryStatsFlow = repository.observeAllMemories().map { list ->
+        val memCounts = mutableMapOf<String, Int>()
+        val skillCounts = mutableMapOf<String, Int>()
+        list.forEach { mem ->
+            if (mem.category.equals("skill", ignoreCase = true)) {
+                skillCounts[mem.threadId] = (skillCounts[mem.threadId] ?: 0) + 1
+            } else {
+                memCounts[mem.threadId] = (memCounts[mem.threadId] ?: 0) + 1
+            }
+        }
+        memCounts.toMap() to skillCounts.toMap()
+    }
+
     private val agentExtrasFlow = combine(
-        activeMemoriesFlow,
+        combine(activeMemoriesFlow, allMemoryStatsFlow) { active, stats -> active to stats },
         activeToolLogsFlow,
         computerStateFlow,
         endpointFormFlow,
         activityFeedFlow
-    ) { memories, toolLogs, computerState, endpointForm, activity ->
-        AgentExtrasBundle(memories, toolLogs, computerState, endpointForm, activity)
+    ) { memPair, toolLogs, computerState, endpointForm, activity ->
+        AgentExtrasBundle(
+            memories = memPair.first,
+            memoryCountsByThread = memPair.second.first,
+            skillCountsByThread = memPair.second.second,
+            toolLogs = toolLogs,
+            computerState = computerState,
+            endpointForm = endpointForm,
+            activity = activity
+        )
     }
 
     val uiState: StateFlow<WorkspaceUiState> = combine(
@@ -456,6 +491,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             botSectionAssignments = core.prefs.botSectionAssignments,
             botEndpointAssignments = core.prefs.botEndpointAssignments,
             sectionWorkflows = core.prefs.sectionWorkflows,
+            customSlashTemplates = core.prefs.customSlashTemplates,
+            memoryCountsByThread = extras.memoryCountsByThread,
+            skillCountsByThread = extras.skillCountsByThread,
             hapticsEnabled = core.prefs.hapticsEnabled,
             reducedMotion = core.prefs.reducedMotion,
             autoScrollStreaming = core.prefs.autoScrollStreaming,
@@ -676,7 +714,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 partialText = "",
                 statusLabel = "Routing @${mentionMatch.targetBot.title}…"
             )
-            viewModelScope.launch {
+            activeStreamJob?.cancel()
+            activeStreamJob = viewModelScope.launch {
                 try {
                     repository.routeMentionInChat(
                         sourceThread = thread,
@@ -733,7 +772,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         attachedApkFlow.value = null
         aiStateFlow.value = AiStreamState.Loading
 
-        viewModelScope.launch {
+        activeStreamJob?.cancel()
+        activeStreamJob = viewModelScope.launch {
             try {
                 repository.sendUserMessageAndStreamReply(
                     thread = thread,
@@ -833,12 +873,96 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun stopGenerating() {
+        val currentState = aiStateFlow.value
+        val activeThread = uiState.value.activeThread
+        activeStreamJob?.cancel()
+        activeStreamJob = null
+        aiStateFlow.value = AiStreamState.Idle
+        if (currentState is AiStreamState.Streaming &&
+            activeThread != null &&
+            currentState.threadId == activeThread.id &&
+            currentState.partialText.isNotBlank()
+        ) {
+            val savedPartial = currentState.partialText
+            viewModelScope.launch {
+                repository.saveStoppedPartialReply(activeThread, savedPartial)
+            }
+        }
+        _toastEvents.tryEmit("Generation stopped")
+    }
+
+    fun enhanceBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.ENHANCE)
+
+    fun planBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.PLAN)
+
+    fun regenerateBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.REGENERATE)
+
     fun refineBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.REFINE)
 
     fun rephraseBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.REPHRASE)
 
     fun explainBotMessageReasoning(message: ChatMessage) =
         runBotReplyTransform(message, BotReplyTransformMode.EXPLAIN_REASONING)
+
+    fun saveWorkflowAsSkill(
+        message: ChatMessage,
+        skillName: String,
+        summaryNote: String
+    ) {
+        val thread = uiState.value.activeThread ?: return
+        viewModelScope.launch {
+            try {
+                val path = repository.saveWorkflowAsSkill(
+                    threadId = thread.id,
+                    skillName = skillName,
+                    workflowContent = message.content,
+                    summaryNote = summaryNote
+                )
+                refreshWorkspaceFiles()
+                recordActivity("Skill Saved", "${thread.title}: /$path")
+                _toastEvents.tryEmit("Saved skill to /$path")
+            } catch (e: Exception) {
+                Log.e(TAG, "Save workflow as skill failed", e)
+                _toastEvents.tryEmit(e.localizedMessage ?: "Failed to save skill")
+            }
+        }
+    }
+
+    fun exportActiveThreadReport(format: ReportFormat) {
+        val state = uiState.value
+        val thread = state.activeThread ?: return
+        viewModelScope.launch {
+            try {
+                val report = repository.exportThreadReport(
+                    thread = thread,
+                    engineLabel = state.activeEngineLabel,
+                    format = format
+                )
+                refreshWorkspaceFiles(FileScope.SHARED)
+                recordActivity("Report Exported", "Saved /shared/${report.relativeSharedPath}")
+                _toastEvents.tryEmit("Saved to /shared/${report.relativeSharedPath}")
+                _shareReportEvents.tryEmit(report)
+            } catch (e: Exception) {
+                Log.e(TAG, "Report export failed", e)
+                _toastEvents.tryEmit(e.localizedMessage ?: "Failed to export report")
+            }
+        }
+    }
+
+    fun saveCustomSlashTemplate(template: CustomSlashTemplate) {
+        viewModelScope.launch {
+            repository.upsertCustomSlashTemplate(template)
+            _toastEvents.tryEmit("Saved template ${template.command}")
+        }
+    }
+
+    fun deleteCustomSlashTemplate(templateId: String) {
+        viewModelScope.launch {
+            repository.deleteCustomSlashTemplate(templateId)
+            _toastEvents.tryEmit("Template removed")
+        }
+    }
 
     private fun runBotReplyTransform(message: ChatMessage, mode: BotReplyTransformMode) {
         val thread = uiState.value.activeThread ?: return
@@ -878,6 +1002,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 )
                 val toast = when (mode) {
+                    BotReplyTransformMode.ENHANCE -> "Reply enhanced"
+                    BotReplyTransformMode.PLAN -> "Step-by-step plan generated"
+                    BotReplyTransformMode.REGENERATE -> "Reply regenerated"
                     BotReplyTransformMode.REFINE -> "Reply refined"
                     BotReplyTransformMode.REPHRASE -> "Reply rephrased"
                     BotReplyTransformMode.EXPLAIN_REASONING -> "Reasoning trace updated"
@@ -1629,6 +1756,59 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         computerStateFlow.value = computerStateFlow.value.copy(terminalHistory = emptyList())
     }
 
+    fun runScriptInConsole(
+        language: String,
+        code: String,
+        scriptPath: String? = null,
+        saveFirst: Boolean = false
+    ) {
+        val thread = uiState.value.activeThread ?: return
+        if (code.isBlank()) return
+        val cleanedPath = scriptPath?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            computerStateFlow.value = computerStateFlow.value.copy(isRunningScript = true)
+            runCatching {
+                repository.runScript(
+                    threadId = thread.id,
+                    language = language,
+                    code = code,
+                    scriptPath = cleanedPath,
+                    saveFirst = saveFirst
+                )
+            }.onSuccess { result ->
+                val updatedHistory = (computerStateFlow.value.scriptHistory + result).takeLast(30)
+                computerStateFlow.value = computerStateFlow.value.copy(
+                    scriptHistory = updatedHistory,
+                    isRunningScript = false
+                )
+                if (saveFirst && cleanedPath != null) {
+                    _toastEvents.tryEmit("Saved $cleanedPath")
+                }
+                refreshWorkspaceFiles()
+            }.onFailure { err ->
+                computerStateFlow.value = computerStateFlow.value.copy(isRunningScript = false)
+                _toastEvents.tryEmit(err.localizedMessage ?: "Script execution failed")
+            }
+        }
+    }
+
+    fun clearScriptHistory() {
+        computerStateFlow.value = computerStateFlow.value.copy(scriptHistory = emptyList())
+    }
+
+    fun readWorkspaceScript(relativePath: String, onLoaded: (String) -> Unit) {
+        val thread = uiState.value.activeThread ?: return
+        viewModelScope.launch {
+            runCatching {
+                repository.readWorkspaceFile(thread.id, relativePath, FileScope.BOT)
+            }.onSuccess { text ->
+                onLoaded(text)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Failed to load script")
+            }
+        }
+    }
+
     fun setFileScope(scope: FileScope) {
         computerStateFlow.value = computerStateFlow.value.copy(
             fileScope = scope,
@@ -1901,6 +2081,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private data class AgentExtrasBundle(
         val memories: List<BotMemory>,
+        val memoryCountsByThread: Map<String, Int>,
+        val skillCountsByThread: Map<String, Int>,
         val toolLogs: List<ToolExecutionLog>,
         val computerState: ComputerUiState,
         val endpointForm: EndpointFormState,

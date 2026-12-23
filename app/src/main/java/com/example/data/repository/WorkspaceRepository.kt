@@ -8,7 +8,9 @@ import com.example.data.ai.OpenAiCompatibleService
 import com.example.data.ai.OpenAiModelsResult
 import com.example.data.computer.BotFileWorkspace
 import com.example.data.computer.SafeWebBrowserService
+import com.example.data.computer.SandboxedScriptRunner
 import com.example.data.computer.SandboxedShellRunner
+import com.example.data.computer.ScriptExecutionResult
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureCredentialStore
 import com.example.data.local.WorkspaceDao
@@ -25,15 +27,20 @@ import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
 import com.example.domain.model.ChatCollaborationHelper
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
+import com.example.domain.model.ExportedReport
 import com.example.domain.model.FileScope
 import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.MarkdownParser
 import com.example.domain.model.MessageSenderType
 import com.example.domain.model.MessageThinkingHelper
+import com.example.domain.model.ReportFormat
 import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.StructuredTriageResult
+import com.example.domain.model.ThreadReportExporter
 import com.example.domain.model.ToolExecutionLog
 import com.example.domain.model.WorkspaceFileEntry
 import com.example.domain.model.resolveBotEngine
@@ -41,6 +48,7 @@ import com.example.domain.model.resolveBotSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -57,8 +65,13 @@ class WorkspaceRepository(
     private val probeService: EndpointProbeService,
     val fileWorkspace: BotFileWorkspace,
     val shellRunner: SandboxedShellRunner = SandboxedShellRunner(fileWorkspace),
-    val webBrowser: SafeWebBrowserService = SafeWebBrowserService()
+    val webBrowser: SafeWebBrowserService = SafeWebBrowserService(),
+    val scriptRunner: SandboxedScriptRunner = SandboxedScriptRunner(fileWorkspace, shellRunner)
 ) {
+    init {
+        shellRunner.scriptRunner = scriptRunner
+    }
+
     val threads: Flow<List<BotThread>> = dao.observeThreads().map { list ->
         list.map { it.toDomain() }
     }
@@ -67,7 +80,7 @@ class WorkspaceRepository(
         list.map { entity ->
             entity.toDomain().copy(hasApiKey = credentialStore.hasApiKey(entity.id))
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
     val preferences: Flow<WorkspacePreferences> = prefsRepo.preferences
 
@@ -77,10 +90,13 @@ class WorkspaceRepository(
     fun observeMemories(threadId: String): Flow<List<BotMemory>> =
         dao.observeMemories(threadId).map { list -> list.map { it.toDomain() } }
 
+    fun observeAllMemories(): Flow<List<BotMemory>> =
+        dao.observeAllMemories().map { list -> list.map { it.toDomain() } }
+
     fun observeToolLogs(threadId: String): Flow<List<ToolExecutionLog>> =
         dao.observeToolLogs(threadId).map { list -> list.map { it.toDomain() } }
 
-    suspend fun ensureSeeded() {
+    suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
         if (dao.getThreadCount() == 0) {
             dao.insertThreads(WorkspaceSeedData.initialThreads())
             dao.insertMessages(WorkspaceSeedData.initialMessages())
@@ -172,6 +188,52 @@ class WorkspaceRepository(
 
     suspend fun toggleSectionExpanded(name: String) = prefsRepo.toggleSectionExpanded(name)
 
+    suspend fun upsertCustomSlashTemplate(template: CustomSlashTemplate) =
+        prefsRepo.upsertCustomSlashTemplate(template)
+
+    suspend fun deleteCustomSlashTemplate(templateId: String) =
+        prefsRepo.deleteCustomSlashTemplate(templateId)
+
+    suspend fun exportThreadReport(
+        thread: BotThread,
+        engineLabel: String,
+        format: ReportFormat
+    ): ExportedReport = withContext(Dispatchers.IO) {
+        val messages = dao.getMessagesSnapshot(thread.id).map { it.toDomain() }
+        val memories = dao.getMemoriesSnapshot(thread.id).map { it.toDomain() }
+        val now = System.currentTimeMillis()
+        val relPath = ThreadReportExporter.buildFileName(thread.title, format, now)
+        val content = when (format) {
+            ReportFormat.MARKDOWN -> ThreadReportExporter.formatMarkdown(
+                thread = thread,
+                engineLabel = engineLabel,
+                messages = messages,
+                memories = memories,
+                exportedAtMillis = now
+            )
+            ReportFormat.JSON -> ThreadReportExporter.formatJson(
+                thread = thread,
+                engineLabel = engineLabel,
+                messages = messages,
+                memories = memories,
+                exportedAtMillis = now
+            )
+        }
+        val entry = fileWorkspace.writeFile(
+            threadId = thread.id,
+            relativePath = relPath,
+            content = content,
+            scope = FileScope.SHARED,
+            append = false
+        )
+        ExportedReport(
+            relativeSharedPath = entry.relativePath,
+            title = "${thread.title} Report (${format.label})",
+            content = content,
+            format = format
+        )
+    }
+
     suspend fun clearThreadMessages(threadId: String) {
         dao.clearThreadMessages(threadId)
         dao.updateThreadPreview(threadId, "No messages yet", formatCurrentTime())
@@ -244,6 +306,42 @@ class WorkspaceRepository(
             )
             result
         }
+
+    suspend fun runScript(
+        threadId: String,
+        language: String,
+        code: String,
+        scriptPath: String? = null,
+        saveFirst: Boolean = false
+    ): ScriptExecutionResult = withContext(Dispatchers.IO) {
+        val cleanedPath = scriptPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (saveFirst && cleanedPath != null) {
+            fileWorkspace.writeFile(
+                threadId = threadId,
+                relativePath = cleanedPath,
+                content = code,
+                scope = FileScope.BOT,
+                append = false
+            )
+        }
+        val result = scriptRunner.runScript(
+            threadId = threadId,
+            language = language,
+            code = code,
+            scriptPath = cleanedPath
+        )
+        dao.insertToolLog(
+            ToolExecutionLog(
+                threadId = threadId,
+                toolName = "run_script",
+                summary = "${result.language} ${cleanedPath ?: "(console)"}".take(90),
+                outputPreview = result.output.take(400),
+                isSuccess = result.isSuccess,
+                durationMs = result.durationMs
+            ).toEntity()
+        )
+        result
+    }
 
     suspend fun browseUrl(threadId: String, url: String): BrowseResult =
         withContext(Dispatchers.IO) {
@@ -446,7 +544,7 @@ class WorkspaceRepository(
                     senderName = formatToolBadgeName(toolResult.tool, toolResult.helperBotName, toolResult.durationMs),
                     accentHex = if (toolResult.isSuccess) 0xFF10B981 else 0xFFFF453A,
                     content = cardContent,
-                    isMonospace = toolResult.tool == "run_command",
+                    isMonospace = toolResult.tool == "run_command" || toolResult.tool == "run_script",
                     actionLabel = if (!toolResult.spawnedThreadId.isNullOrBlank()) {
                         "OPEN_BOT:${toolResult.spawnedThreadId}"
                     } else null,
@@ -532,11 +630,36 @@ class WorkspaceRepository(
         activeOpenAiEndpoint: EndpointConfig?,
         onStreamingUpdate: (String) -> Unit
     ): String {
+        val allMessages = dao.getMessagesSnapshot(thread.id).map { it.toDomain() }
+        val precedingUserPrompt = if (mode == BotReplyTransformMode.REGENERATE) {
+            val idx = allMessages.indexOfFirst { it.id == message.id }
+            val priorSlice = if (idx > 0) allMessages.subList(0, idx) else allMessages
+            priorSlice.lastOrNull { it.senderType == MessageSenderType.USER }?.content
+                ?: message.content
+        } else {
+            ""
+        }
+        val regenerationHistory = if (mode == BotReplyTransformMode.REGENERATE) {
+            val idx = allMessages.indexOfFirst { it.id == message.id }
+            val prior = if (idx > 0) allMessages.subList(0, idx) else emptyList()
+            val lastUserIdx = prior.indexOfLast { it.senderType == MessageSenderType.USER }
+            val historySlice = if (lastUserIdx > 0) prior.subList(0, lastUserIdx) else emptyList()
+            historySlice
+                .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
+                .takeLast(10)
+        } else {
+            emptyList()
+        }
+
         val systemInstruction = when (mode) {
-            BotReplyTransformMode.REFINE ->
-                "You are refining an existing assistant reply for ${thread.title}. " +
-                    "Improve technical accuracy, clarity, and structure while preserving all facts, code blocks, commands, offsets, and symbols. " +
-                    "Return only the refined reply text with no meta-commentary."
+            BotReplyTransformMode.ENHANCE, BotReplyTransformMode.REFINE ->
+                "You are enhancing an existing assistant reply for ${thread.title}. " +
+                    "Elevate technical accuracy, actionable depth, Markdown structure, and code clarity while preserving all facts, offsets, commands, and symbols. " +
+                    "Return only the enhanced reply text with no meta-commentary."
+            BotReplyTransformMode.PLAN ->
+                "Convert the provided assistant reply into a concise, actionable step-by-step execution plan for ${thread.title}. " +
+                    "Use clean Markdown headings and numbered steps covering prerequisites, concrete verification checks, commands or tools, and expected outcomes."
+            BotReplyTransformMode.REGENERATE -> thread.systemInstruction
             BotReplyTransformMode.REPHRASE ->
                 "You are rephrasing an existing assistant reply for ${thread.title}. " +
                     "Rewrite it in clearer, smoother, more readable phrasing while keeping every technical detail, code snippet, and conclusion intact. " +
@@ -546,14 +669,20 @@ class WorkspaceRepository(
                     "Use short bullet points covering key assumptions, technical checks, and conclusions. Keep it under 180 words."
         }
         val userPrompt = when (mode) {
-            BotReplyTransformMode.REFINE -> "Refine and sharpen this reply:\n\n${message.content}"
-            BotReplyTransformMode.REPHRASE -> "Rephrase this reply clearly while keeping all technical details:\n\n${message.content}"
-            BotReplyTransformMode.EXPLAIN_REASONING -> "Explain the concise technical reasoning behind this reply:\n\n${message.content}"
+            BotReplyTransformMode.ENHANCE, BotReplyTransformMode.REFINE ->
+                "Enhance and sharpen this reply with clearer structure and stronger technical depth:\n\n${message.content}"
+            BotReplyTransformMode.PLAN ->
+                "Turn this reply into a concrete step-by-step task plan:\n\n${message.content}"
+            BotReplyTransformMode.REGENERATE -> precedingUserPrompt
+            BotReplyTransformMode.REPHRASE ->
+                "Rephrase this reply clearly while keeping all technical details:\n\n${message.content}"
+            BotReplyTransformMode.EXPLAIN_REASONING ->
+                "Explain the concise technical reasoning behind this reply:\n\n${message.content}"
         }
 
         val rawResult = invokeModelStream(
             systemInstruction = systemInstruction,
-            history = emptyList(),
+            history = regenerationHistory,
             userPrompt = userPrompt,
             attachedBitmap = null,
             modelTier = modelTier,
@@ -600,6 +729,69 @@ class WorkspaceRepository(
         return output
     }
 
+    suspend fun saveStoppedPartialReply(
+        thread: BotThread,
+        partialText: String
+    ) {
+        val cleaned = partialText.trim()
+        if (cleaned.isEmpty()) return
+        val content = "$cleaned\n\n*(Generation stopped)*"
+        dao.insertMessage(
+            ChatMessage(
+                threadId = thread.id,
+                senderType = MessageSenderType.BOT,
+                senderName = thread.title,
+                accentHex = thread.accentHex,
+                content = content,
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        dao.updateThreadPreview(
+            threadId = thread.id,
+            preview = cleaned.replace('\n', ' ').take(48),
+            timestampLabel = formatCurrentTime()
+        )
+    }
+
+    suspend fun saveWorkflowAsSkill(
+        threadId: String,
+        skillName: String,
+        workflowContent: String,
+        summaryNote: String
+    ): String {
+        val cleanName = skillName.trim().ifBlank { MarkdownParser.suggestSkillName(workflowContent) }
+        val slug = MarkdownParser.toSkillSlug(cleanName)
+        val relativePath = "skills/$slug.md"
+        val skillMarkdown = buildString {
+            appendLine("# $cleanName")
+            if (summaryNote.isNotBlank()) {
+                appendLine()
+                appendLine("> ${summaryNote.trim()}")
+            }
+            appendLine()
+            appendLine(workflowContent.trim())
+        }
+        withContext(Dispatchers.IO) {
+            fileWorkspace.writeFile(
+                threadId = threadId,
+                relativePath = relativePath,
+                content = skillMarkdown,
+                scope = FileScope.BOT,
+                append = false
+            )
+        }
+        val memorySummary = summaryNote.trim().ifBlank {
+            workflowContent.replace('\n', ' ').take(180)
+        }
+        saveMemory(
+            threadId = threadId,
+            key = cleanName,
+            value = "$memorySummary (/$relativePath)",
+            category = "skill"
+        )
+        return relativePath
+    }
+
     private fun buildToolExecutor(
         parentThread: BotThread,
         modelTier: GeminiModelTier,
@@ -639,7 +831,8 @@ class WorkspaceRepository(
                 modelTier = modelTier,
                 activeOpenAiEndpoint = activeOpenAiEndpoint
             )
-        }
+        },
+        scriptRunner = scriptRunner
     )
 
     suspend fun delegateTaskToBot(
@@ -975,6 +1168,7 @@ class WorkspaceRepository(
     private fun formatToolBadgeName(tool: String, helperName: String?, durationMs: Long): String {
         val label = when (tool) {
             "run_command" -> "Shell"
+            "run_script" -> "Script"
             "browse_url" -> "Browser"
             "read_file" -> "Read File"
             "write_file" -> "Write File"

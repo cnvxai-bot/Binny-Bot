@@ -12,8 +12,8 @@ import java.io.IOException
 class BotFileWorkspace(
     private val workspaceRootDir: File
 ) {
-    private val botsDir = File(workspaceRootDir, "bots").apply { mkdirs() }
-    private val sharedDir = File(workspaceRootDir, "shared").apply { mkdirs() }
+    private val botsDir: File = File(workspaceRootDir, "bots")
+    private val sharedDir: File = File(workspaceRootDir, "shared")
 
     fun rootFor(threadId: String, scope: FileScope): File {
         val dir = when (scope) {

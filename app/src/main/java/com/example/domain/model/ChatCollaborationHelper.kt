@@ -14,12 +14,22 @@ enum class SlashCommandAction {
     CLEAR_THREAD
 }
 
+data class CustomSlashTemplate(
+    val id: String,
+    val command: String,
+    val title: String,
+    val description: String,
+    val promptTemplate: String
+)
+
 data class SlashCommandItem(
     val command: String,
     val title: String,
     val description: String,
     val action: SlashCommandAction = SlashCommandAction.INSERT_TEMPLATE,
-    val templatePrompt: String = ""
+    val templatePrompt: String = "",
+    val isCustom: Boolean = false,
+    val isSkill: Boolean = false
 )
 
 object ChatCollaborationHelper {
@@ -203,21 +213,71 @@ object ChatCollaborationHelper {
         return afterSlash
     }
 
-    fun matchSlashCommands(query: String): List<SlashCommandItem> {
+    fun normalizeSlashCommand(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("/")
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_:-]+"), "-")
+            .trim('-')
+        return "/" + cleaned.ifBlank { "custom" }
+    }
+
+    fun buildAllSlashCommands(
+        customTemplates: List<CustomSlashTemplate> = emptyList(),
+        botSkills: List<BotMemory> = emptyList()
+    ): List<SlashCommandItem> {
+        val customItems = customTemplates.map { tpl ->
+            SlashCommandItem(
+                command = normalizeSlashCommand(tpl.command),
+                title = tpl.title.ifBlank { tpl.command.removePrefix("/") },
+                description = tpl.description.ifBlank { "Custom prompt template" },
+                action = SlashCommandAction.INSERT_TEMPLATE,
+                templatePrompt = tpl.promptTemplate,
+                isCustom = true
+            )
+        }
+        val skillItems = botSkills
+            .filter { it.category.equals("skill", ignoreCase = true) }
+            .map { skill ->
+                val slug = MarkdownParser.toSkillSlug(skill.key)
+                SlashCommandItem(
+                    command = "/skill:$slug",
+                    title = skill.key,
+                    description = skill.value.take(96),
+                    action = SlashCommandAction.INSERT_TEMPLATE,
+                    templatePrompt = "Apply saved skill \"${skill.key}\" (${skill.value}):\n\n",
+                    isSkill = true
+                )
+            }
+        return (customItems + skillItems + BUILTIN_SLASH_COMMANDS)
+            .distinctBy { it.command.lowercase(Locale.ROOT) }
+    }
+
+    fun matchSlashCommands(
+        query: String,
+        customTemplates: List<CustomSlashTemplate> = emptyList(),
+        botSkills: List<BotMemory> = emptyList()
+    ): List<SlashCommandItem> {
+        val all = buildAllSlashCommands(customTemplates, botSkills)
         val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return BUILTIN_SLASH_COMMANDS
-        return BUILTIN_SLASH_COMMANDS.filter { item ->
+        if (q.isEmpty()) return all
+        return all.filter { item ->
             item.command.removePrefix("/").contains(q) ||
                 item.title.lowercase(Locale.ROOT).contains(q) ||
                 item.description.lowercase(Locale.ROOT).contains(q)
         }
     }
 
-    fun findExactSlashCommand(rawInput: String): SlashCommandItem? {
+    fun findExactSlashCommand(
+        rawInput: String,
+        customTemplates: List<CustomSlashTemplate> = emptyList(),
+        botSkills: List<BotMemory> = emptyList()
+    ): SlashCommandItem? {
         val trimmed = rawInput.trim()
         if (!trimmed.startsWith("/")) return null
         val firstToken = trimmed.substringBefore(' ').substringBefore('\n').lowercase(Locale.ROOT)
-        return BUILTIN_SLASH_COMMANDS.firstOrNull { it.command.equals(firstToken, ignoreCase = true) }
+        return buildAllSlashCommands(customTemplates, botSkills)
+            .firstOrNull { it.command.equals(firstToken, ignoreCase = true) }
     }
 
     fun buildForwardPrompt(

@@ -3,6 +3,9 @@ package com.example.domain.model
 const val THINK_ACTION_PREFIX = "THINK:"
 
 enum class BotReplyTransformMode(val statusLabel: String) {
+    ENHANCE("Enhancing reply…"),
+    PLAN("Generating step-by-step plan…"),
+    REGENERATE("Regenerating reply…"),
     REFINE("Refining reply…"),
     REPHRASE("Rephrasing reply…"),
     EXPLAIN_REASONING("Analyzing reasoning…")

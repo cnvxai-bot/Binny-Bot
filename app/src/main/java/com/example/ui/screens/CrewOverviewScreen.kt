@@ -49,12 +49,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
+import com.example.domain.model.EndpointConfig
+import com.example.domain.model.EngineSource
+import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.WorkspaceSections
+import com.example.domain.model.resolveBotEngine
 import com.example.domain.model.resolveBotSection
 import com.example.ui.components.BotAvatar
 
@@ -65,6 +71,12 @@ fun CrewOverviewScreen(
     activeThreadId: String?,
     activeEngineLabel: String,
     customSections: Set<String> = emptySet(),
+    endpoints: List<EndpointConfig> = emptyList(),
+    sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
+    globalActiveOpenAiId: String? = null,
+    globalGeminiTier: GeminiModelTier = GeminiModelTier.HYDROGEN_BALANCED,
+    memoryCountsByThread: Map<String, Int> = emptyMap(),
+    skillCountsByThread: Map<String, Int> = emptyMap(),
     onSelectThread: (String) -> Unit,
     onMoveBotToSection: (String, String) -> Unit = { _, _ -> },
     onDelegateTask: (String, String) -> Unit = { _, _ -> },
@@ -147,8 +159,51 @@ fun CrewOverviewScreen(
                 modifier = Modifier
                     .widthIn(max = 960.dp)
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp)
+                    .padding(bottom = 10.dp)
             )
+
+            val customRoutedCount = remember(threads, endpoints, sectionWorkflows, customSections, globalActiveOpenAiId, globalGeminiTier) {
+                threads.count { bot ->
+                    resolveBotEngine(
+                        thread = bot,
+                        endpoints = endpoints,
+                        sectionWorkflows = sectionWorkflows,
+                        customSections = customSections,
+                        globalActiveOpenAiId = globalActiveOpenAiId,
+                        globalGeminiTier = globalGeminiTier
+                    ).source != EngineSource.GLOBAL_DEFAULT
+                }
+            }
+            val totalSkills = remember(skillCountsByThread) { skillCountsByThread.values.sum() }
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("crew_live_stats_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CrewStatPill(
+                    label = "Bots",
+                    value = threads.size.toString(),
+                    modifier = Modifier.weight(1f)
+                )
+                CrewStatPill(
+                    label = "Sections",
+                    value = (WorkspaceSections.BUILT_IN.size + customSections.size).toString(),
+                    modifier = Modifier.weight(1f)
+                )
+                CrewStatPill(
+                    label = "Routed",
+                    value = customRoutedCount.toString(),
+                    modifier = Modifier.weight(1f)
+                )
+                CrewStatPill(
+                    label = "Skills",
+                    value = totalSkills.toString(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -242,18 +297,69 @@ fun CrewOverviewScreen(
                                 }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            val resolvedEngine = remember(thread, endpoints, sectionWorkflows, customSections, globalActiveOpenAiId, globalGeminiTier) {
+                                resolveBotEngine(
+                                    thread = thread,
+                                    endpoints = endpoints,
+                                    sectionWorkflows = sectionWorkflows,
+                                    customSections = customSections,
+                                    globalActiveOpenAiId = globalActiveOpenAiId,
+                                    globalGeminiTier = globalGeminiTier
+                                )
+                            }
+                            val engineTint = when (resolvedEngine.source) {
+                                EngineSource.BOT_OVERRIDE -> MaterialTheme.colorScheme.primary
+                                EngineSource.SECTION_DEFAULT -> MaterialTheme.colorScheme.tertiary
+                                EngineSource.GLOBAL_DEFAULT -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val memCount = memoryCountsByThread[thread.id] ?: 0
+                            val skillCount = skillCountsByThread[thread.id] ?: 0
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Text(
+                                        text = resolvedSection,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = engineTint.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, engineTint.copy(alpha = 0.4f)),
+                                    modifier = Modifier.weight(1f, fill = false)
+                                ) {
+                                    Text(
+                                        text = resolvedEngine.displayLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = engineTint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (memCount > 0 || skillCount > 0) {
                                 Text(
-                                    text = resolvedSection,
+                                    text = buildString {
+                                        if (skillCount > 0) append("$skillCount skill${if (skillCount == 1) "" else "s"}")
+                                        if (skillCount > 0 && memCount > 0) append(" · ")
+                                        if (memCount > 0) append("$memCount memor${if (memCount == 1) "y" else "ies"}")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    color = MaterialTheme.colorScheme.secondary
                                 )
                             }
 
@@ -349,5 +455,37 @@ fun CrewOverviewScreen(
             },
             onDismiss = { delegateTargetBot = null }
         )
+    }
+}
+
+@Composable
+private fun CrewStatPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
     }
 }

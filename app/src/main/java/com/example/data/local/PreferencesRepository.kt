@@ -9,10 +9,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.BotAvatarStyle
+import com.example.domain.model.ChatCollaborationHelper
+import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.GeminiModelTier
 import com.example.domain.model.SectionWorkflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.workspacePrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -31,6 +34,7 @@ data class WorkspacePreferences(
     val botSectionAssignments: Map<String, String> = emptyMap(),
     val botEndpointAssignments: Map<String, String> = emptyMap(),
     val sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
+    val customSlashTemplates: List<CustomSlashTemplate> = emptyList(),
     val hapticsEnabled: Boolean = true,
     val reducedMotion: Boolean = false,
     val autoScrollStreaming: Boolean = true
@@ -49,6 +53,7 @@ class PreferencesRepository(private val context: Context) {
         val BOT_SECTION_ASSIGNMENTS = stringPreferencesKey("bot_section_assignments")
         val BOT_ENDPOINT_ASSIGNMENTS = stringPreferencesKey("bot_endpoint_assignments")
         val SECTION_WORKFLOWS = stringPreferencesKey("section_workflows")
+        val CUSTOM_SLASH_TEMPLATES = stringPreferencesKey("custom_slash_templates")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
         val AUTO_SCROLL_STREAMING = booleanPreferencesKey("auto_scroll_streaming")
@@ -70,6 +75,7 @@ class PreferencesRepository(private val context: Context) {
             botSectionAssignments = decodeAssignments(prefs[Keys.BOT_SECTION_ASSIGNMENTS]),
             botEndpointAssignments = decodeAssignments(prefs[Keys.BOT_ENDPOINT_ASSIGNMENTS]),
             sectionWorkflows = decodeWorkflows(prefs[Keys.SECTION_WORKFLOWS]),
+            customSlashTemplates = decodeCustomTemplates(prefs[Keys.CUSTOM_SLASH_TEMPLATES]),
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
             autoScrollStreaming = prefs[Keys.AUTO_SCROLL_STREAMING] ?: true
@@ -266,6 +272,34 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun upsertCustomSlashTemplate(template: CustomSlashTemplate) {
+        val cleaned = template.copy(
+            command = ChatCollaborationHelper.normalizeSlashCommand(template.command),
+            title = template.title.trim(),
+            description = template.description.trim(),
+            promptTemplate = template.promptTemplate.trim()
+        )
+        if (cleaned.promptTemplate.isEmpty()) return
+        context.workspacePrefsDataStore.edit { prefs ->
+            val current = decodeCustomTemplates(prefs[Keys.CUSTOM_SLASH_TEMPLATES]).toMutableList()
+            val idx = current.indexOfFirst { it.id == cleaned.id }
+            if (idx >= 0) {
+                current[idx] = cleaned
+            } else {
+                current.add(0, cleaned)
+            }
+            prefs[Keys.CUSTOM_SLASH_TEMPLATES] = encodeCustomTemplates(current)
+        }
+    }
+
+    suspend fun deleteCustomSlashTemplate(templateId: String) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val updated = decodeCustomTemplates(prefs[Keys.CUSTOM_SLASH_TEMPLATES])
+                .filterNot { it.id == templateId }
+            prefs[Keys.CUSTOM_SLASH_TEMPLATES] = encodeCustomTemplates(updated)
+        }
+    }
+
     companion object {
         fun decodeAssignments(raw: String?): Map<String, String> {
             if (raw.isNullOrBlank()) return emptyMap()
@@ -325,6 +359,45 @@ class PreferencesRepository(private val context: Context) {
                 root.put(key, obj)
             }
             return root.toString()
+        }
+
+        fun decodeCustomTemplates(raw: String?): List<CustomSlashTemplate> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        val command = obj.optString("command").trim()
+                        val prompt = obj.optString("promptTemplate").trim()
+                        if (id.isEmpty() || command.isEmpty() || prompt.isEmpty()) continue
+                        add(
+                            CustomSlashTemplate(
+                                id = id,
+                                command = ChatCollaborationHelper.normalizeSlashCommand(command),
+                                title = obj.optString("title").trim(),
+                                description = obj.optString("description").trim(),
+                                promptTemplate = prompt
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        fun encodeCustomTemplates(list: List<CustomSlashTemplate>): String {
+            val arr = JSONArray()
+            list.forEach { tpl ->
+                val obj = JSONObject()
+                obj.put("id", tpl.id)
+                obj.put("command", ChatCollaborationHelper.normalizeSlashCommand(tpl.command))
+                obj.put("title", tpl.title)
+                obj.put("description", tpl.description)
+                obj.put("promptTemplate", tpl.promptTemplate)
+                arr.put(obj)
+            }
+            return arr.toString()
         }
     }
 }

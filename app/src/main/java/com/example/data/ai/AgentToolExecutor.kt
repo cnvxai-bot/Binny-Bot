@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import com.example.data.computer.BotFileWorkspace
 import com.example.data.computer.SafeWebBrowserService
+import com.example.data.computer.SandboxedScriptRunner
 import com.example.data.computer.SandboxedShellRunner
 import com.example.data.local.WorkspaceDao
 import com.example.data.local.toEntity
@@ -39,7 +40,8 @@ class AgentToolExecutor(
         helperName: String,
         helperInstruction: String,
         task: String
-    ) -> String
+    ) -> String,
+    private val scriptRunner: SandboxedScriptRunner = SandboxedScriptRunner(fileWorkspace, shellRunner)
 ) {
     suspend fun execute(
         threadId: String,
@@ -56,6 +58,56 @@ class AgentToolExecutor(
                         tool = request.tool,
                         summary = "$ $cmd".take(90),
                         output = res.output.ifBlank { "(no output)" },
+                        isSuccess = res.isSuccess,
+                        durationMs = elapsedMs(startNs)
+                    )
+                }
+
+                "run_script" -> {
+                    val rawLang = request.args["language"].orEmpty().trim().lowercase()
+                    val requestedPath = request.args["path"]?.trim()?.takeIf { it.isNotEmpty() }
+                    val inlineCode = request.args["code"]?.takeIf { it.isNotBlank() }
+                    val shouldSave = !request.args["save"].equals("false", ignoreCase = true)
+                    val scope = parseScope(request.args["scope"])
+                    val isPython = rawLang in setOf("py", "python", "python3") ||
+                        (rawLang.isEmpty() && requestedPath?.endsWith(".py", ignoreCase = true) == true)
+                    val resolvedLang = if (isPython) "python" else "bash"
+                    val ext = if (isPython) "py" else "sh"
+
+                    val (scriptCode, savedPath) = if (inlineCode != null) {
+                        if (shouldSave) {
+                            val targetPath = requestedPath
+                                ?: "scripts/agent_${System.currentTimeMillis() % 100_000}.$ext"
+                            val normalizedPath = if (targetPath.contains('/')) targetPath else "scripts/$targetPath"
+                            val entry = fileWorkspace.writeFile(
+                                threadId = threadId,
+                                relativePath = normalizedPath,
+                                content = inlineCode,
+                                scope = scope,
+                                append = false
+                            )
+                            inlineCode to entry.relativePath
+                        } else {
+                            inlineCode to requestedPath
+                        }
+                    } else if (requestedPath != null) {
+                        val existingCode = fileWorkspace.readFileText(threadId, requestedPath, scope)
+                        existingCode to requestedPath
+                    } else {
+                        throw IllegalArgumentException("run_script requires either 'code' or an existing 'path'.")
+                    }
+
+                    val res = scriptRunner.runScript(
+                        threadId = threadId,
+                        language = resolvedLang,
+                        code = scriptCode,
+                        scriptPath = savedPath
+                    )
+                    val prefix = savedPath?.let { "Script: $it\n" }.orEmpty()
+                    ToolExecutionResult(
+                        tool = request.tool,
+                        summary = "${res.language}: ${savedPath ?: "inline"}".take(90),
+                        output = (prefix + res.output).trim(),
                         isSuccess = res.isSuccess,
                         durationMs = elapsedMs(startNs)
                     )

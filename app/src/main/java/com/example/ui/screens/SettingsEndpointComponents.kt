@@ -1,13 +1,28 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -20,6 +35,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.NetworkCheck
@@ -37,6 +53,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,8 +67,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -57,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
+import com.example.ui.components.LocalReducedMotion
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.theme.MonoSmallStyle
 import com.example.ui.viewmodel.EndpointFormState
@@ -86,6 +110,19 @@ internal fun EndpointConfigFormContent(
         endpointForm.name.isNotBlank() ||
         endpointForm.modelName.isNotBlank()
     var showApiKey by remember { mutableStateOf(false) }
+    val hasAdvancedErrors = showErrors && (
+        endpointForm.validation.timeoutError != null ||
+            endpointForm.validation.headerError != null
+        )
+    var showAdvanced by remember(endpointForm.editingId, endpointForm.endpointType) {
+        mutableStateOf(!isOpenAi || hasAdvancedErrors)
+    }
+    val effectiveShowAdvanced = showAdvanced || hasAdvancedErrors
+    val chevronAngle by animateFloatAsState(
+        targetValue = if (effectiveShowAdvanced) 180f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "advanced_chevron"
+    )
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -96,20 +133,6 @@ internal fun EndpointConfigFormContent(
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Endpoint Type Toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            EndpointType.entries.forEach { type ->
-                FilterChip(
-                    selected = endpointForm.endpointType == type,
-                    onClick = { onEndpointTypeChange(type) },
-                    label = { Text(type.displayName) },
-                    modifier = Modifier.testTag("endpoint_type_chip_${type.name}")
-                )
-            }
-        }
 
         // Quick Provider Presets for OpenAI-compatible servers
         if (isOpenAi) {
@@ -333,41 +356,157 @@ internal fun EndpointConfigFormContent(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // Progressive Disclosure: Advanced Options (Type, Timeout Slider, Custom Header)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessLow
+                    )
+                )
         ) {
-            OutlinedTextField(
-                value = endpointForm.timeoutMsText,
-                onValueChange = onTimeoutChange,
-                label = { Text("Timeout (ms)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                isError = showErrors && endpointForm.validation.timeoutError != null,
-                supportingText = if (showErrors && endpointForm.validation.timeoutError != null) {
-                    { Text(endpointForm.validation.timeoutError) }
-                } else null,
-                colors = fieldColors,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("endpoint_timeout_input")
-            )
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { showAdvanced = !effectiveShowAdvanced }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Advanced options",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${endpointForm.endpointType.displayName} · ${(endpointForm.timeoutMsText.toIntOrNull() ?: 30000) / 1000}s timeout",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = if (effectiveShowAdvanced) "Hide advanced options" else "Show advanced options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.graphicsLayer { rotationZ = chevronAngle }
+                    )
+                }
 
-            OutlinedTextField(
-                value = endpointForm.headerKey,
-                onValueChange = onHeaderKeyChange,
-                label = { Text("Custom Header (Opt)") },
-                placeholder = { Text("X-Title") },
-                singleLine = true,
-                isError = showErrors && endpointForm.validation.headerError != null,
-                supportingText = if (showErrors && endpointForm.validation.headerError != null) {
-                    { Text(endpointForm.validation.headerError) }
-                } else null,
-                colors = fieldColors,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("endpoint_header_input")
-            )
+                AnimatedVisibility(
+                    visible = effectiveShowAdvanced,
+                    enter = expandVertically(
+                        spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessLow
+                        )
+                    ) + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    val timeoutSeconds = ((endpointForm.timeoutMsText.toIntOrNull() ?: 30000) / 1000f)
+                        .coerceIn(5f, 120f)
+                    Column(
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            EndpointType.entries.forEachIndexed { index, type ->
+                                SegmentedButton(
+                                    selected = endpointForm.endpointType == type,
+                                    onClick = { onEndpointTypeChange(type) },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = index,
+                                        count = EndpointType.entries.size
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = type.displayName,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("endpoint_type_chip_${type.name}")
+                                )
+                            }
+                        }
+
+                        // Intuitive M3 Slider for Timeout (5s – 120s)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Request timeout",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${timeoutSeconds.toInt()}s (${endpointForm.timeoutMsText.ifBlank { "30000" }} ms)",
+                                    style = MonoSmallStyle,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = timeoutSeconds,
+                                onValueChange = { secs ->
+                                    val snappedMs = (secs.toInt() / 5 * 5).coerceIn(5, 120) * 1000
+                                    onTimeoutChange(snappedMs.toString())
+                                },
+                                valueRange = 5f..120f,
+                                steps = 22,
+                                modifier = Modifier.testTag("endpoint_timeout_slider")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = endpointForm.timeoutMsText,
+                                onValueChange = onTimeoutChange,
+                                label = { Text("Exact ms") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                isError = showErrors && endpointForm.validation.timeoutError != null,
+                                supportingText = if (showErrors && endpointForm.validation.timeoutError != null) {
+                                    { Text(endpointForm.validation.timeoutError) }
+                                } else null,
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("endpoint_timeout_input")
+                            )
+
+                            OutlinedTextField(
+                                value = endpointForm.headerKey,
+                                onValueChange = onHeaderKeyChange,
+                                label = { Text("Custom Header (Opt)") },
+                                placeholder = { Text("X-Title") },
+                                singleLine = true,
+                                isError = showErrors && endpointForm.validation.headerError != null,
+                                supportingText = if (showErrors && endpointForm.validation.headerError != null) {
+                                    { Text(endpointForm.validation.headerError) }
+                                } else null,
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("endpoint_header_input")
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (!endpointForm.probeBanner.isNullOrBlank()) {
@@ -451,19 +590,26 @@ internal fun SavedEndpointCard(
     onDelete: () -> Unit
 ) {
     val workspaceColors = LocalWorkspaceColors.current
+    val reducedMotion = LocalReducedMotion.current
     val isOpenAi = endpoint.type == EndpointType.OPENAI_COMPATIBLE
+    val borderColor by animateColorAsState(
+        targetValue = if (isActiveEngine) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        animationSpec = tween(220),
+        label = "endpoint_card_border"
+    )
+    val cardColor by animateColorAsState(
+        targetValue = if (isActiveEngine) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+        else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+        animationSpec = tween(220),
+        label = "endpoint_card_bg"
+    )
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            1.dp,
-            if (isActiveEngine) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
+        shape = RoundedCornerShape(18.dp),
+        color = cardColor,
+        border = BorderStroke(if (isActiveEngine) 1.5.dp else 1.dp, borderColor),
+        tonalElevation = if (isActiveEngine) 2.dp else 1.dp,
         modifier = Modifier
             .widthIn(max = 760.dp)
             .fillMaxWidth()
@@ -605,12 +751,20 @@ internal fun SavedEndpointCard(
                         false -> MaterialTheme.colorScheme.error
                         null -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    Icon(
-                        imageVector = statusIcon,
-                        contentDescription = null,
-                        tint = statusColor,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (endpoint.lastProbeSuccess == true) {
+                        LiveStatusBeacon(
+                            color = statusColor,
+                            isActive = !reducedMotion,
+                            size = 6.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     val latencyLabel = endpoint.lastLatencyMs?.let { " • ${it}ms" }.orEmpty()
                     Text(
                         text = "${endpoint.lastProbeStatus ?: "Ready"}$latencyLabel • ${endpoint.timeoutMs}ms",

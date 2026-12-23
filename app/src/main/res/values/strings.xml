@@ -122,5 +122,21 @@
     <string name="bot_reply_thinking_empty">No reasoning trace was emitted for this reply.</string>
     <string name="bot_reply_explain_reasoning">Explain Reasoning</string>
     <string name="bot_reply_action_forward">Forward to Bot</string>
+    <string name="bot_reply_action_enhance">Enhance</string>
+    <string name="bot_reply_action_plan">Plan</string>
+    <string name="bot_reply_action_regenerate">Regenerate</string>
+    <string name="bot_reply_action_save_skill">Save Workflow as Skill</string>
     <string name="cd_open_slash_commands">Open slash commands and prompt templates</string>
+    <string name="cd_stop_generating">Stop generating</string>
+    <string name="menu_export_markdown">Export Markdown Report</string>
+    <string name="menu_export_json">Export JSON Report</string>
+    <string name="menu_manage_templates">Skills &amp; Slash Templates</string>
+    <string name="script_console_title">Script Console</string>
+    <string name="script_console_run">Run</string>
+    <string name="script_console_save">Save</string>
+    <string name="script_console_load">Load</string>
+    <string name="script_console_clear_output">Clear output</string>
+    <string name="script_console_ask_bot">Send script and output to bot</string>
+    <string name="script_console_hint">Sandboxed Python subset (base64, hashlib, re, open) &amp; Bash (loops, conditionals, shell).</string>
+    <string name="cd_run_code_in_console">Run script in Bot Desktop console</string>
 </resources>

@@ -20,8 +20,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.content.Intent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -49,12 +51,26 @@ fun BinnyLabApp(
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
     var showCrewCreateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { message ->
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.shareReportEvents.collect { report ->
+            runCatching {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = report.format.mimeType
+                    putExtra(Intent.EXTRA_SUBJECT, report.title)
+                    putExtra(Intent.EXTRA_TEXT, report.content)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Share ${report.title}"))
+            }
         }
     }
 
@@ -139,10 +155,19 @@ fun BinnyLabApp(
                         onUpsertSectionWorkflow = viewModel::upsertSectionWorkflow,
                         onRenameCustomSection = viewModel::renameCustomSection,
                         onEditBotMessage = viewModel::editBotMessage,
-                        onRefineBotMessage = viewModel::refineBotMessage,
-                        onRephraseBotMessage = viewModel::rephraseBotMessage,
+                        onEnhanceBotMessage = viewModel::enhanceBotMessage,
+                        onPlanBotMessage = viewModel::planBotMessage,
+                        onRegenerateBotMessage = viewModel::regenerateBotMessage,
+                        onSaveWorkflowAsSkill = viewModel::saveWorkflowAsSkill,
                         onExplainBotReasoning = viewModel::explainBotMessageReasoning,
-                        onForwardBotMessage = viewModel::forwardBotMessage
+                        onForwardBotMessage = viewModel::forwardBotMessage,
+                        onStopGenerating = viewModel::stopGenerating,
+                        onSaveCustomTemplate = viewModel::saveCustomSlashTemplate,
+                        onDeleteCustomTemplate = viewModel::deleteCustomSlashTemplate,
+                        onExportReport = viewModel::exportActiveThreadReport,
+                        onRunScript = viewModel::runScriptInConsole,
+                        onClearScriptHistory = viewModel::clearScriptHistory,
+                        onLoadScriptFile = viewModel::readWorkspaceScript
                     )
                 }
 
@@ -152,6 +177,12 @@ fun BinnyLabApp(
                         activeThreadId = uiState.activeThread?.id,
                         activeEngineLabel = uiState.activeEngineLabel,
                         customSections = uiState.customSections,
+                        endpoints = uiState.endpoints,
+                        sectionWorkflows = uiState.sectionWorkflows,
+                        globalActiveOpenAiId = uiState.activeOpenAiEndpointId,
+                        globalGeminiTier = uiState.preferredModelTier,
+                        memoryCountsByThread = uiState.memoryCountsByThread,
+                        skillCountsByThread = uiState.skillCountsByThread,
                         onSelectThread = { id ->
                             viewModel.selectThread(id)
                             navController.popBackStack()

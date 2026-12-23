@@ -86,6 +86,7 @@ import com.example.ui.viewmodel.ComputerUiState
 
 enum class DesktopApp(val label: String) {
     TERMINAL("Terminal"),
+    SCRIPT_CONSOLE("Scripts"),
     BROWSER("Browser"),
     FILES("Files"),
     HEX_EDITOR("Hex Editor"),
@@ -674,7 +675,8 @@ internal fun DesktopFilesContent(
     onSaveFile: (String, String) -> Unit,
     onDeleteFile: (String) -> Unit,
     onOpenInHex: (String, FileScope) -> Unit,
-    onOpenInDecompiler: (String) -> Unit
+    onOpenInDecompiler: (String) -> Unit,
+    onRunInScriptConsole: (String, String) -> Unit = { _, _ -> }
 ) {
     var creatingNew by remember { mutableStateOf(false) }
 
@@ -697,7 +699,8 @@ internal fun DesktopFilesContent(
                 creatingNew = false
             },
             onOpenInHex = onOpenInHex,
-            onOpenInDecompiler = onOpenInDecompiler
+            onOpenInDecompiler = onOpenInDecompiler,
+            onRunInScriptConsole = onRunInScriptConsole
         )
         return
     }
