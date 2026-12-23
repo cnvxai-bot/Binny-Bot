@@ -121,4 +121,6 @@
     <string name="bot_reply_thinking_title">Model Thinking</string>
     <string name="bot_reply_thinking_empty">No reasoning trace was emitted for this reply.</string>
     <string name="bot_reply_explain_reasoning">Explain Reasoning</string>
+    <string name="bot_reply_action_forward">Forward to Bot</string>
+    <string name="cd_open_slash_commands">Open slash commands and prompt templates</string>
 </resources>

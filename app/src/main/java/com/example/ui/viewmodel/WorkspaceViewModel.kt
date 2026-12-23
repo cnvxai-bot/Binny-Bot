@@ -648,6 +648,63 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() && attached == null && attachedApk == null) return
 
+        // Route leading @mention directly to teammate bot and mirror reply inline
+        val mentionMatch = if (attached == null) {
+            com.example.domain.model.ChatCollaborationHelper.parseLeadingMention(
+                rawText = trimmed,
+                threads = uiState.value.threads,
+                currentThreadId = thread.id
+            )
+        } else {
+            null
+        }
+        if (mentionMatch != null) {
+            val formattedApk = attachedApk?.let {
+                "${it.toPromptContext(ApkInspectorService.formatByteSize(it.apkSizeBytes))}\n\n"
+            }.orEmpty()
+            attachedApkFlow.value = null
+            val resolvedEngine = resolveBotEngine(
+                thread = mentionMatch.targetBot,
+                endpoints = uiState.value.endpoints,
+                sectionWorkflows = uiState.value.sectionWorkflows,
+                customSections = uiState.value.customSections,
+                globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
+                globalGeminiTier = uiState.value.preferredModelTier
+            )
+            aiStateFlow.value = AiStreamState.Streaming(
+                threadId = thread.id,
+                partialText = "",
+                statusLabel = "Routing @${mentionMatch.targetBot.title}…"
+            )
+            viewModelScope.launch {
+                try {
+                    repository.routeMentionInChat(
+                        sourceThread = thread,
+                        targetBot = mentionMatch.targetBot,
+                        originalUserText = trimmed,
+                        mentionBody = formattedApk + mentionMatch.messageBody,
+                        modelTier = resolvedEngine.geminiTier,
+                        activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
+                    )
+                    aiStateFlow.value = AiStreamState.Idle
+                    recordActivity(
+                        "@Mention Completed",
+                        "${mentionMatch.targetBot.title} replied in ${thread.title}"
+                    )
+                    _toastEvents.tryEmit("${mentionMatch.targetBot.title} replied via @mention")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "@mention routing failed", e)
+                    val msg = e.localizedMessage ?: "Failed to route @mention"
+                    aiStateFlow.value = AiStreamState.Error(thread.id, msg)
+                    recordActivity("@Mention Error", msg, isError = true)
+                    _toastEvents.tryEmit(msg)
+                }
+            }
+            return
+        }
+
         val questionText = when {
             trimmed.isNotEmpty() -> trimmed
             attachedApk != null -> "Analyze this APK's attack surface, permissions, frameworks, and key reverse-engineering entry points."
@@ -706,6 +763,55 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val msg = e.localizedMessage ?: "$providerLabel request failed."
                 aiStateFlow.value = AiStreamState.Error(thread.id, msg)
                 recordActivity("$providerLabel Error", msg, isError = true)
+            }
+        }
+    }
+
+    fun forwardBotMessage(
+        message: ChatMessage,
+        targetThreadId: String,
+        note: String,
+        openAfter: Boolean
+    ) {
+        val sourceThread = uiState.value.activeThread ?: return
+        val targetBot = uiState.value.threads.find { it.id == targetThreadId } ?: return
+        val resolvedEngine = resolveBotEngine(
+            thread = targetBot,
+            endpoints = uiState.value.endpoints,
+            sectionWorkflows = uiState.value.sectionWorkflows,
+            customSections = uiState.value.customSections,
+            globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
+            globalGeminiTier = uiState.value.preferredModelTier
+        )
+        aiStateFlow.value = AiStreamState.Streaming(
+            threadId = sourceThread.id,
+            partialText = "",
+            statusLabel = "Forwarding to ${targetBot.title}…"
+        )
+        viewModelScope.launch {
+            try {
+                val (resolved, _) = repository.forwardMessageToBot(
+                    sourceThread = sourceThread,
+                    message = message,
+                    targetThreadId = targetThreadId,
+                    note = note,
+                    modelTier = resolvedEngine.geminiTier,
+                    activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
+                )
+                aiStateFlow.value = AiStreamState.Idle
+                if (openAfter) {
+                    repository.setActiveThreadId(resolved.id)
+                }
+                recordActivity("Forwarded Reply", "${sourceThread.title} → ${resolved.title}")
+                _toastEvents.tryEmit("Forwarded to ${resolved.title}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Forward to bot failed", e)
+                val msg = e.localizedMessage ?: "Failed to forward message"
+                aiStateFlow.value = AiStreamState.Error(sourceThread.id, msg)
+                recordActivity("Forward Error", msg, isError = true)
+                _toastEvents.tryEmit(msg)
             }
         }
     }

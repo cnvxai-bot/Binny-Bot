@@ -677,99 +677,28 @@ internal fun DesktopFilesContent(
     onOpenInDecompiler: (String) -> Unit
 ) {
     var creatingNew by remember { mutableStateOf(false) }
-    var draftPath by remember { mutableStateOf("") }
-    var draftContent by remember { mutableStateOf("") }
 
     if (computerState.openFilePath != null || creatingNew) {
-        LaunchedEffect(computerState.openFilePath, creatingNew) {
-            if (!creatingNew && computerState.openFilePath != null) {
-                draftPath = computerState.openFilePath
-                draftContent = computerState.openFileContent
-            }
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = {
-                    creatingNew = false
-                    onCloseFile()
-                }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    text = if (creatingNew) "New File" else computerState.openFilePath.orEmpty(),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!creatingNew && computerState.openFilePath != null) {
-                    IconButton(onClick = {
-                        onOpenInDecompiler(draftContent)
-                    }) {
-                        Icon(
-                            Icons.Outlined.Code,
-                            contentDescription = "Open in Decompiler",
-                            tint = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                    IconButton(onClick = {
-                        onOpenInHex(computerState.openFilePath, computerState.fileScope)
-                    }) {
-                        Icon(
-                            Icons.Outlined.DataObject,
-                            contentDescription = "Open in Hex Editor",
-                            tint = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                    IconButton(onClick = {
-                        onDeleteFile(computerState.openFilePath)
-                        creatingNew = false
-                    }) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = "Delete",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                IconButton(onClick = {
-                    onSaveFile(draftPath, draftContent)
-                    creatingNew = false
-                }) {
-                    Icon(
-                        Icons.Outlined.Save,
-                        contentDescription = "Save",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            if (creatingNew) {
-                OutlinedTextField(
-                    value = draftPath,
-                    onValueChange = { draftPath = it },
-                    label = { Text("Path (e.g. notes/recon.md)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            OutlinedTextField(
-                value = draftContent,
-                onValueChange = { draftContent = it },
-                textStyle = MonoCodeStyle.copy(fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
-        }
+        DesktopCodeEditorView(
+            creatingNew = creatingNew,
+            openFilePath = computerState.openFilePath,
+            initialContent = if (creatingNew) "" else computerState.openFileContent,
+            fileScope = computerState.fileScope,
+            onBack = {
+                creatingNew = false
+                onCloseFile()
+            },
+            onSave = { path, content ->
+                onSaveFile(path, content)
+                creatingNew = false
+            },
+            onDelete = { path ->
+                onDeleteFile(path)
+                creatingNew = false
+            },
+            onOpenInHex = onOpenInHex,
+            onOpenInDecompiler = onOpenInDecompiler
+        )
         return
     }
 
@@ -796,8 +725,6 @@ internal fun DesktopFilesContent(
                 Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
             }
             IconButton(onClick = {
-                draftPath = ""
-                draftContent = ""
                 creatingNew = true
             }) {
                 Icon(Icons.Outlined.Add, contentDescription = "New File", tint = MaterialTheme.colorScheme.primary)

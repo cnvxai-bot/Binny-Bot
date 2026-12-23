@@ -23,6 +23,7 @@ import com.example.domain.model.BotMemory
 import com.example.domain.model.BotReplyTransformMode
 import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
+import com.example.domain.model.ChatCollaborationHelper
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
@@ -796,7 +797,10 @@ class WorkspaceRepository(
             }
         }
 
-        val replyText = finalSpecialistReply.ifBlank { "(No output produced by ${target.title})" }
+        val rawReply = finalSpecialistReply.ifBlank { "(No output produced by ${target.title})" }
+        val parsedReply = MessageThinkingHelper.extractThinkingFromRaw(rawReply)
+        val replyText = parsedReply.visibleContent.ifBlank { rawReply }
+        val thinkingAction = MessageThinkingHelper.encodeThinkingAction(parsedReply.thinkingText)
         dao.insertMessage(
             ChatMessage(
                 threadId = target.id,
@@ -804,6 +808,7 @@ class WorkspaceRepository(
                 senderName = target.title,
                 accentHex = target.accentHex,
                 content = replyText,
+                actionLabel = thinkingAction,
                 createdAt = System.currentTimeMillis()
             ).toEntity()
         )
@@ -813,6 +818,108 @@ class WorkspaceRepository(
             formatCurrentTime()
         )
         return target to replyText
+    }
+
+    suspend fun forwardMessageToBot(
+        sourceThread: BotThread,
+        message: ChatMessage,
+        targetThreadId: String,
+        note: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): Pair<BotThread, String> {
+        val forwardPrompt = ChatCollaborationHelper.buildForwardPrompt(
+            sourceBotName = message.senderName.ifBlank { sourceThread.title },
+            originalContent = message.content,
+            note = note
+        )
+        val (targetBot, reply) = delegateToExistingBot(
+            parentThreadTitle = sourceThread.title,
+            parentThreadId = sourceThread.id,
+            targetBotQuery = targetThreadId,
+            task = forwardPrompt,
+            sharedFile = null,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint
+        )
+        dao.insertMessage(
+            ChatMessage(
+                threadId = sourceThread.id,
+                senderType = MessageSenderType.TOOL_CARD,
+                senderName = "Forwarded to ${targetBot.title}",
+                accentHex = targetBot.accentHex,
+                content = if (note.isNotBlank()) note.trim() else message.content.take(180),
+                actionLabel = "OPEN_BOT:${targetBot.id}",
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        return targetBot to reply
+    }
+
+    suspend fun routeMentionInChat(
+        sourceThread: BotThread,
+        targetBot: BotThread,
+        originalUserText: String,
+        mentionBody: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): Pair<BotThread, String> {
+        val now = System.currentTimeMillis()
+        dao.insertMessage(
+            ChatMessage(
+                threadId = sourceThread.id,
+                senderType = MessageSenderType.USER,
+                senderName = "You",
+                accentHex = sourceThread.accentHex,
+                content = originalUserText.trim(),
+                createdAt = now
+            ).toEntity()
+        )
+        dao.updateThreadPreview(
+            sourceThread.id,
+            originalUserText.trim().replace('\n', ' ').take(48),
+            formatCurrentTime()
+        )
+        dao.insertMessage(
+            ChatMessage(
+                threadId = sourceThread.id,
+                senderType = MessageSenderType.TOOL_CARD,
+                senderName = "Routed via @mention → ${targetBot.title}",
+                accentHex = targetBot.accentHex,
+                content = mentionBody.take(180),
+                actionLabel = "OPEN_BOT:${targetBot.id}",
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        val (resolvedTarget, reply) = delegateToExistingBot(
+            parentThreadTitle = sourceThread.title,
+            parentThreadId = sourceThread.id,
+            targetBotQuery = targetBot.id,
+            task = mentionBody,
+            sharedFile = null,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint
+        )
+        // Mirror teammate's reply inline into the source chat for seamless collaboration
+        val targetLatestMsg = dao.getMessagesSnapshot(resolvedTarget.id)
+            .lastOrNull { it.senderType == MessageSenderType.BOT.name }
+        dao.insertMessage(
+            ChatMessage(
+                threadId = sourceThread.id,
+                senderType = MessageSenderType.BOT,
+                senderName = "${resolvedTarget.title} (via @mention)",
+                accentHex = resolvedTarget.accentHex,
+                content = reply,
+                actionLabel = targetLatestMsg?.actionLabel,
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        dao.updateThreadPreview(
+            sourceThread.id,
+            "${resolvedTarget.title}: ${reply.replace('\n', ' ').take(40)}",
+            formatCurrentTime()
+        )
+        return resolvedTarget to reply
     }
 
     private suspend fun runEphemeralHelper(

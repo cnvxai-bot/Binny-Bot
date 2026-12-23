@@ -84,15 +84,27 @@ import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.theme.MonoSmallStyle
 import com.example.ui.viewmodel.MessageTransformState
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.automirrored.outlined.ForwardToInbox
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
+import com.example.domain.model.BotAvatarStyle
+import com.example.domain.model.BotThread
+import com.example.ui.components.BotAvatar
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BotReplyBubble(
     message: ChatMessage,
     transformState: MessageTransformState?,
+    availableBots: List<BotThread>,
     onEditMessage: (Long, String) -> Unit,
     onRefineMessage: (ChatMessage) -> Unit,
     onRephraseMessage: (ChatMessage) -> Unit,
     onExplainReasoning: (ChatMessage) -> Unit,
+    onForwardMessage: (ChatMessage, String, String, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberWorkspaceHaptics()
@@ -102,6 +114,7 @@ internal fun BotReplyBubble(
     var showMenu by remember { mutableStateOf(false) }
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showForwardDialog by remember { mutableStateOf(false) }
 
     val thinkingText = remember(message.actionLabel) {
         MessageThinkingHelper.decodeThinkingAction(message.actionLabel)
@@ -408,6 +421,12 @@ internal fun BotReplyBubble(
                     haptics.tap()
                     onRephraseMessage(message)
                 },
+                onForward = {
+                    showMenu = false
+                    haptics.tap()
+                    showForwardDialog = true
+                },
+                canForward = availableBots.isNotEmpty(),
                 onCopy = {
                     showMenu = false
                     haptics.selectionTick()
@@ -428,6 +447,18 @@ internal fun BotReplyBubble(
             onDismiss = { showEditDialog = false }
         )
     }
+
+    if (showForwardDialog && availableBots.isNotEmpty()) {
+        ForwardMessageDialog(
+            message = message,
+            availableBots = availableBots,
+            onConfirm = { targetId, note, openAfter ->
+                onForwardMessage(message, targetId, note, openAfter)
+                showForwardDialog = false
+            },
+            onDismiss = { showForwardDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -441,6 +472,8 @@ private fun BotReplyContextMenu(
     onToggleThinking: () -> Unit,
     onRefine: () -> Unit,
     onRephrase: () -> Unit,
+    onForward: () -> Unit,
+    canForward: Boolean,
     onCopy: () -> Unit
 ) {
     DropdownMenu(
@@ -507,6 +540,19 @@ private fun BotReplyContextMenu(
             enabled = !isTransformDisabled,
             onClick = onRephrase,
             modifier = Modifier.testTag("bot_reply_action_rephrase_$messageId")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ForwardToInbox,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_forward)) },
+            enabled = canForward,
+            onClick = onForward,
+            modifier = Modifier.testTag("bot_reply_action_forward_$messageId")
         )
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
         DropdownMenuItem(
@@ -591,6 +637,156 @@ private fun EditBotMessageDialog(
                 modifier = Modifier.testTag("edit_bot_message_save_button")
             ) {
                 Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    dismissWithTextCleanup(focus, keyboard, toolbar, onDismiss)
+                }
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ForwardMessageDialog(
+    message: ChatMessage,
+    availableBots: List<BotThread>,
+    onConfirm: (targetThreadId: String, note: String, openAfter: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedBotId by remember(availableBots) { mutableStateOf(availableBots.firstOrNull()?.id) }
+    var note by remember { mutableStateOf("") }
+    var openAfter by remember { mutableStateOf(true) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val toolbar = LocalTextToolbar.current
+
+    AlertDialog(
+        onDismissRequest = {
+            dismissWithTextCleanup(focus, keyboard, toolbar, onDismiss)
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        icon = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.ForwardToInbox,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.bot_reply_action_forward),
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            WithSafeTextToolbar {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Choose a specialist to receive ${message.senderName}'s reply:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                        ) {
+                            items(availableBots, key = { it.id }) { bot ->
+                                val selected = bot.id == selectedBotId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedBotId = bot.id }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .testTag("forward_target_${bot.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = { selectedBotId = bot.id }
+                                    )
+                                    BotAvatar(
+                                        shape = bot.avatarShape,
+                                        accentHex = bot.accentHex,
+                                        size = 24.dp,
+                                        style = bot.avatarStyle,
+                                        eyeStyleArch = bot.avatarStyle == BotAvatarStyle.FLAT,
+                                        animated = false
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = bot.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = bot.roleLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Optional instruction") },
+                        placeholder = { Text("e.g. Verify these strings in /shared") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("forward_note_input")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openAfter = !openAfter },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = openAfter,
+                            onCheckedChange = { openAfter = it },
+                            modifier = Modifier.testTag("forward_open_after_checkbox")
+                        )
+                        Text(
+                            text = "Open target bot chat after forwarding",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val target = selectedBotId ?: return@Button
+                    dismissWithTextCleanup(focus, keyboard, toolbar) {
+                        onConfirm(target, note, openAfter)
+                    }
+                },
+                enabled = selectedBotId != null,
+                modifier = Modifier.testTag("forward_confirm_button")
+            ) {
+                Text("Forward")
             }
         },
         dismissButton = {

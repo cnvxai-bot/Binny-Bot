@@ -141,7 +141,8 @@ fun BinnyLabApp(
                         onEditBotMessage = viewModel::editBotMessage,
                         onRefineBotMessage = viewModel::refineBotMessage,
                         onRephraseBotMessage = viewModel::rephraseBotMessage,
-                        onExplainBotReasoning = viewModel::explainBotMessageReasoning
+                        onExplainBotReasoning = viewModel::explainBotMessageReasoning,
+                        onForwardBotMessage = viewModel::forwardBotMessage
                     )
                 }
 

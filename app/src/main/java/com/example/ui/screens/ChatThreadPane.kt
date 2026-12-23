@@ -108,6 +108,10 @@ import com.example.ui.components.LocalReducedMotion
 import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.theme.MonoCodeStyle
+import androidx.compose.material.icons.outlined.Bolt
+import com.example.domain.model.ChatCollaborationHelper
+import com.example.domain.model.SlashCommandAction
+import com.example.domain.model.SlashCommandItem
 import com.example.ui.viewmodel.AiStreamState
 import com.example.ui.viewmodel.MessageTransformState
 
@@ -146,7 +150,9 @@ fun ChatThreadPane(
     onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
     onRefineBotMessage: (ChatMessage) -> Unit = {},
     onRephraseBotMessage: (ChatMessage) -> Unit = {},
-    onExplainBotReasoning: (ChatMessage) -> Unit = {}
+    onExplainBotReasoning: (ChatMessage) -> Unit = {},
+    availableBots: List<BotThread> = emptyList(),
+    onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -448,10 +454,12 @@ fun ChatThreadPane(
                         ChatMessageRow(
                             message = msg,
                             transformState = messageTransformState,
+                            availableBots = availableBots.filter { it.id != activeThread?.id },
                             onEditBotMessage = onEditBotMessage,
                             onRefineBotMessage = onRefineBotMessage,
                             onRephraseBotMessage = onRephraseBotMessage,
                             onExplainBotReasoning = onExplainBotReasoning,
+                            onForwardBotMessage = onForwardBotMessage,
                             onDetailsClick = onOpenSettings,
                             onOpenSpawnedBot = onOpenSpawnedBot,
                             modifier = itemAnimModifier
@@ -680,7 +688,78 @@ fun ChatThreadPane(
             }
         }
 
-        // Bottom Composer Row: Standalone Circular "+" + Pill Input ("Ask <BotName>") with embedded Send arrow
+        val activeMentionQuery = remember(inputText) {
+            ChatCollaborationHelper.findActiveMentionQuery(inputText)
+        }
+        val mentionCandidates = remember(activeMentionQuery, availableBots, activeThread?.id) {
+            if (activeMentionQuery != null) {
+                ChatCollaborationHelper.filterMentionCandidates(
+                    query = activeMentionQuery,
+                    threads = availableBots,
+                    currentThreadId = activeThread?.id
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val activeSlashQuery = remember(inputText) {
+            ChatCollaborationHelper.findActiveSlashQuery(inputText)
+        }
+        val slashMatches = remember(activeSlashQuery) {
+            if (activeSlashQuery != null) {
+                ChatCollaborationHelper.matchSlashCommands(activeSlashQuery)
+            } else {
+                emptyList()
+            }
+        }
+        val handleSelectSlashCommand: (SlashCommandItem) -> Unit = { cmd ->
+            haptics.selectionTick()
+            when (cmd.action) {
+                SlashCommandAction.RUN_TRIAGE -> {
+                    inputText = ""
+                    onRunTriage()
+                }
+                SlashCommandAction.OPEN_DESKTOP -> {
+                    inputText = ""
+                    onOpenComputer()
+                }
+                SlashCommandAction.CLEAR_THREAD -> {
+                    inputText = ""
+                    onClearThread()
+                }
+                SlashCommandAction.INSERT_TEMPLATE -> {
+                    inputText = cmd.templatePrompt
+                }
+            }
+        }
+        val dispatchComposerSubmit: () -> Unit = {
+            val exactAction = ChatCollaborationHelper.findExactSlashCommand(inputText)
+            if (exactAction != null && exactAction.action != SlashCommandAction.INSERT_TEMPLATE) {
+                handleSelectSlashCommand(exactAction)
+            } else if (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) {
+                onSendMessage(inputText)
+                inputText = ""
+            }
+        }
+
+        MentionSuggestionsPopup(
+            visible = activeMentionQuery != null,
+            candidates = mentionCandidates,
+            maxWidth = contentMaxWidth,
+            onSelectBot = { bot ->
+                haptics.selectionTick()
+                inputText = ChatCollaborationHelper.replaceActiveMentionToken(inputText, bot.title)
+            }
+        )
+
+        SlashCommandsPopup(
+            visible = activeSlashQuery != null,
+            commands = slashMatches,
+            maxWidth = contentMaxWidth,
+            onSelectCommand = handleSelectSlashCommand
+        )
+
+        // Bottom Composer Row: Standalone Circular "+" + Pill Input ("Ask <BotName>") with Slash button & Send arrow
         Row(
             modifier = Modifier
                 .widthIn(max = contentMaxWidth)
@@ -719,10 +798,29 @@ fun ChatThreadPane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 2.dp),
+                        .padding(start = 2.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    IconButton(
+                        onClick = {
+                            haptics.selectionTick()
+                            inputText = if (inputText.startsWith("/")) "" else "/"
+                        },
+                        modifier = Modifier.testTag("composer_slash_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Bolt,
+                            contentDescription = stringResource(R.string.cd_open_slash_commands),
+                            tint = if (activeSlashQuery != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -750,12 +848,7 @@ fun ChatThreadPane(
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) {
-                                        onSendMessage(inputText)
-                                        inputText = ""
-                                    }
-                                }
+                                onSend = { dispatchComposerSubmit() }
                             ),
                             maxLines = 4,
                             modifier = Modifier
@@ -788,8 +881,7 @@ fun ChatThreadPane(
                         onClick = {
                             if (canSend) {
                                 haptics.tap()
-                                onSendMessage(inputText)
-                                inputText = ""
+                                dispatchComposerSubmit()
                             }
                         },
                         enabled = canSend,
@@ -836,10 +928,12 @@ fun ChatThreadPane(
 private fun ChatMessageRow(
     message: ChatMessage,
     transformState: MessageTransformState?,
+    availableBots: List<BotThread>,
     onEditBotMessage: (Long, String) -> Unit,
     onRefineBotMessage: (ChatMessage) -> Unit,
     onRephraseBotMessage: (ChatMessage) -> Unit,
     onExplainBotReasoning: (ChatMessage) -> Unit,
+    onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit,
     onDetailsClick: () -> Unit,
     onOpenSpawnedBot: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -885,10 +979,12 @@ private fun ChatMessageRow(
             BotReplyBubble(
                 message = message,
                 transformState = transformState,
+                availableBots = availableBots,
                 onEditMessage = onEditBotMessage,
                 onRefineMessage = onRefineBotMessage,
                 onRephraseMessage = onRephraseBotMessage,
                 onExplainReasoning = onExplainBotReasoning,
+                onForwardMessage = onForwardBotMessage,
                 modifier = modifier
             )
         }

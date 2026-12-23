@@ -85,7 +85,8 @@ fun WorkspaceScreen(
     onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
     onRefineBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
     onRephraseBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onExplainBotReasoning: (com.example.domain.model.ChatMessage) -> Unit = {}
+    onExplainBotReasoning: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onForwardBotMessage: (com.example.domain.model.ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     var showNotifications by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
@@ -220,7 +221,9 @@ fun WorkspaceScreen(
                         onEditBotMessage = onEditBotMessage,
                         onRefineBotMessage = onRefineBotMessage,
                         onRephraseBotMessage = onRephraseBotMessage,
-                        onExplainBotReasoning = onExplainBotReasoning
+                        onExplainBotReasoning = onExplainBotReasoning,
+                        availableBots = uiState.threads,
+                        onForwardBotMessage = onForwardBotMessage
                     )
                 }
             }
@@ -340,7 +343,9 @@ fun WorkspaceScreen(
                     onEditBotMessage = onEditBotMessage,
                     onRefineBotMessage = onRefineBotMessage,
                     onRephraseBotMessage = onRephraseBotMessage,
-                    onExplainBotReasoning = onExplainBotReasoning
+                    onExplainBotReasoning = onExplainBotReasoning,
+                    availableBots = uiState.threads,
+                    onForwardBotMessage = onForwardBotMessage
                 )
             }
         }
