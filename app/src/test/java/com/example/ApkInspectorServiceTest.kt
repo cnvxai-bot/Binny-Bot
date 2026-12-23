@@ -1,12 +1,20 @@
 package com.example
 
 import com.example.data.apk.ApkInspectorService
+import com.example.data.computer.BotFileWorkspace
 import com.example.domain.model.ApkInspectionReport
 import com.example.domain.model.ApkSource
+import com.example.domain.model.BinaryArtifactKind
+import com.example.domain.model.ExtractedApkBinary
+import com.example.domain.model.FileScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class ApkInspectorServiceTest {
 
@@ -135,5 +143,107 @@ class ApkInspectorServiceTest {
         assertTrue(prompt.contains("15000 (capped)"))
         assertTrue(prompt.contains("...and 5 more permissions."))
         assertTrue(prompt.contains("Signing Cert SHA-256: AA:BB:CC"))
+    }
+
+    @Test
+    fun extractBinariesFromZip_extractsDexNativeLibsAndManifestIntoWorkspaceWithCap() {
+        val tempDir = Files.createTempDirectory("apk_extract_test").toFile()
+        try {
+            val workspace = BotFileWorkspace(File(tempDir, "ws"))
+            val zipFile = File(tempDir, "sample.apk")
+
+            val dexHeader = byteArrayOf(0x64, 0x65, 0x78, 0x0A, 0x30, 0x33, 0x35, 0x00)
+            val elfHeader = byteArrayOf(0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00)
+            val oversizedSo = ByteArray(256) { idx -> if (idx < elfHeader.size) elfHeader[idx] else 0x41 }
+
+            ZipOutputStream(zipFile.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+                zos.write(byteArrayOf(0x03, 0x00, 0x08, 0x00))
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("classes.dex"))
+                zos.write(dexHeader)
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("lib/arm64-v8a/libnative.so"))
+                zos.write(oversizedSo)
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("lib/x86/liblegacy.so"))
+                zos.write(elfHeader)
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("res/raw/ignored.txt"))
+                zos.write("ignore".toByteArray())
+                zos.closeEntry()
+            }
+
+            val extracted = ApkInspectorService.extractBinariesFromZip(
+                zipFile = zipFile,
+                packageName = "com.example.target",
+                workspace = workspace,
+                threadId = "reverse-engineering",
+                maxBytesPerFile = 64,
+                maxFiles = 4
+            )
+
+            assertEquals(4, extracted.size)
+            assertEquals("classes.dex", extracted[0].archivePath)
+            assertEquals(BinaryArtifactKind.DEX, extracted[0].kind)
+            assertFalse(extracted[0].isTruncated)
+
+            // arm64-v8a must rank ahead of x86
+            assertEquals("lib/arm64-v8a/libnative.so", extracted[1].archivePath)
+            assertEquals(BinaryArtifactKind.NATIVE_SO, extracted[1].kind)
+            assertTrue(extracted[1].isTruncated)
+            assertEquals(64L, extracted[1].extractedBytes)
+
+            assertEquals("lib/x86/liblegacy.so", extracted[2].archivePath)
+            assertEquals("AndroidManifest.xml", extracted[3].archivePath)
+            assertEquals(BinaryArtifactKind.MANIFEST, extracted[3].kind)
+
+            val savedDex = workspace.readFileBytes(
+                threadId = "reverse-engineering",
+                relativePath = extracted[0].workspacePath,
+                scope = FileScope.BOT
+            )
+            assertEquals(dexHeader.toList(), savedDex.toList())
+
+            val report = ApkInspectionReport(
+                source = ApkSource.SAF_FILE,
+                displayName = "Target",
+                packageName = "com.example.target",
+                versionName = "1.0",
+                versionCode = 1L,
+                minSdk = 24,
+                targetSdk = 36,
+                apkSizeBytes = zipFile.length(),
+                splitCount = 0,
+                dexCount = 1,
+                nativeAbis = listOf("arm64-v8a", "x86"),
+                nativeLibsSample = listOf("libnative.so", "liblegacy.so"),
+                permissions = emptyList(),
+                detectedFrameworks = emptyList(),
+                signingCertSha256 = null,
+                componentsSummary = "1 activities",
+                entryCount = 5,
+                isTruncated = false,
+                extractedBinaries = listOf(
+                    ExtractedApkBinary(
+                        archivePath = "classes.dex",
+                        workspacePath = extracted[0].workspacePath,
+                        kind = BinaryArtifactKind.DEX,
+                        totalBytes = 8L,
+                        extractedBytes = 8L,
+                        isTruncated = false
+                    )
+                )
+            )
+            assertTrue(report.toShortSummary("1.0 KB").contains("1 extracted"))
+            assertTrue(report.toPromptContext("1.0 KB").contains("Extracted Workspace Binaries"))
+            assertTrue(report.toPromptContext("1.0 KB").contains(extracted[0].workspacePath))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

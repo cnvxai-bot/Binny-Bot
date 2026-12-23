@@ -34,15 +34,21 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotAvatarStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val MORPH_SAMPLES = 72
@@ -68,6 +74,8 @@ fun AnimatedBotPreview(
     triggerKey: Int,
     modifier: Modifier = Modifier,
     size: Dp = 148.dp,
+    style: BotAvatarStyle = BotAvatarStyle.PLUSH,
+    showAmbientGlow: Boolean = false,
     interactive: Boolean = true,
     isThinking: Boolean = false,
     onTap: (() -> Unit)? = null
@@ -137,6 +145,7 @@ fun AnimatedBotPreview(
     val touchEyeY = remember { Animatable(0f) }
     val dragTiltDeg = remember { Animatable(0f) }
     val rippleProgress = remember { Animatable(1f) }
+    var isHappyReacting by remember { mutableStateOf(false) }
 
     val interactionModifier = if (interactive) {
         Modifier.pointerInput(onTap) {
@@ -195,6 +204,11 @@ fun AnimatedBotPreview(
                             rippleProgress.snapTo(0f)
                             rippleProgress.animateTo(1f, tween(520))
                         }
+                        launch {
+                            isHappyReacting = true
+                            delay(850L)
+                            isHappyReacting = false
+                        }
                     }
                     onTap?.invoke()
                 } else {
@@ -222,6 +236,14 @@ fun AnimatedBotPreview(
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
         val bodyBox = boxMin * 0.78f
+
+        if (style == BotAvatarStyle.PLUSH && showAmbientGlow && t >= DOT_PHASE_END) {
+            drawPlushAmbientGlow(
+                accentHex = accentHex,
+                center = Offset(cx, cy),
+                glowRadius = boxMin * 0.98f
+            )
+        }
 
         if (isThinking) {
             val r = (boxMin * 0.38f) + auraPulse * (boxMin * 0.14f)
@@ -327,18 +349,81 @@ fun AnimatedBotPreview(
         translate(left = touchEyeX.value * boxMin * 0.20f, top = bobY + touchEyeY.value * boxMin * 0.16f) {
             scale(scaleX = pressScaleX.value, scaleY = pressScaleY.value, pivot = Offset(cx, cy)) {
                 rotate(degrees = tiltDeg, pivot = Offset(cx, cy)) {
-                    drawPath(path = morphedPath, color = fillColor)
+                    val eyeRatioScale = drawSize / boxMin
+                    if (style == BotAvatarStyle.PLUSH) {
+                        val plushAlpha = ((rawMorphP - 0.12f) / 0.35f).coerceIn(0f, 1f)
+                        if (plushAlpha < 0.99f) {
+                            drawPath(path = morphedPath, color = fillColor.copy(alpha = 1f - plushAlpha * 0.45f))
+                        }
+                        if (plushAlpha > 0.01f) {
+                            val plushDrawSize = drawSize * PlushAvatarCache.paddingRatio
+                            val plushImage = PlushAvatarCache.getOrCreatePlushBody(
+                                shape = shape,
+                                accentHex = accentHex,
+                                targetBodyPx = plushDrawSize
+                            )
+                            drawImage(
+                                image = plushImage,
+                                dstOffset = IntOffset(
+                                    (cx - plushDrawSize / 2f).roundToInt(),
+                                    (cy - plushDrawSize / 2f).roundToInt()
+                                ),
+                                dstSize = IntSize(
+                                    plushDrawSize.roundToInt().coerceAtLeast(1),
+                                    plushDrawSize.roundToInt().coerceAtLeast(1)
+                                ),
+                                alpha = plushAlpha
+                            )
+                        }
 
-                    clipPath(path = morphedPath) {
-                        val eyeRatioScale = drawSize / boxMin
-                        drawArchEyes(
-                            eyeWidthRatio = 0.23f * eyeRatioScale,
-                            eyeHeightRatio = 0.165f * eyeRatioScale * blinkAnim.value,
-                            eyeYOffsetRatio = (baseEyeYOffset + idleEyeY) * eyeRatioScale,
-                            eyeXOffsetRatio = (eyeEnterOffsetX + idleEyeX) * eyeRatioScale,
-                            eyeScaleX = eyeScaleX,
-                            eyeStrokeScale = eyeRatioScale
-                        )
+                        val (plushEyeBaseX, plushEyeBaseY, plushEyeTilt) = when (shape) {
+                            BotAvatarShape.TRIANGLE, BotAvatarShape.DROPLET -> Triple(0.025f, -0.02f, -6f)
+                            BotAvatarShape.ROUNDED_SQUARE -> Triple(0.065f, -0.13f, -8f)
+                            BotAvatarShape.BELL, BotAvatarShape.GHOST -> Triple(0.045f, -0.07f, -8f)
+                            BotAvatarShape.STAR, BotAvatarShape.FLOWER -> Triple(0.04f, -0.09f, -8f)
+                            else -> Triple(0.088f, -0.145f, -12f)
+                        }
+                        val plushEyeX = (plushEyeBaseX * shapeMorph + eyeEnterOffsetX + idleEyeX) * eyeRatioScale
+                        val plushEyeY = (plushEyeBaseY * shapeMorph + idleEyeY) * eyeRatioScale
+
+                        clipPath(path = morphedPath) {
+                            if (isHappyReacting) {
+                                drawPlushArchEyes(
+                                    eyeWidthRatio = 0.21f * eyeRatioScale,
+                                    eyeHeightRatio = 0.15f * eyeRatioScale * blinkAnim.value.coerceAtLeast(0.28f),
+                                    eyeYOffsetRatio = plushEyeY,
+                                    eyeXOffsetRatio = plushEyeX,
+                                    eyeScaleX = eyeScaleX,
+                                    eyeStrokeScale = eyeRatioScale,
+                                    tiltDegrees = plushEyeTilt,
+                                    accentHex = accentHex
+                                )
+                            } else {
+                                drawPlushCreamEyes(
+                                    eyeWidthRatio = 0.088f * eyeRatioScale * (0.45f + 0.55f * eyeScaleX),
+                                    eyeHeightRatio = 0.205f * eyeRatioScale,
+                                    eyeYOffsetRatio = plushEyeY,
+                                    eyeXOffsetRatio = plushEyeX,
+                                    gapRatio = 0.092f * eyeRatioScale * eyeScaleX,
+                                    eyeOpenness = blinkAnim.value,
+                                    tiltDegrees = plushEyeTilt,
+                                    accentHex = accentHex
+                                )
+                            }
+                        }
+                    } else {
+                        drawPath(path = morphedPath, color = fillColor)
+
+                        clipPath(path = morphedPath) {
+                            drawArchEyes(
+                                eyeWidthRatio = 0.23f * eyeRatioScale,
+                                eyeHeightRatio = 0.165f * eyeRatioScale * blinkAnim.value,
+                                eyeYOffsetRatio = (baseEyeYOffset + idleEyeY) * eyeRatioScale,
+                                eyeXOffsetRatio = (eyeEnterOffsetX + idleEyeX) * eyeRatioScale,
+                                eyeScaleX = eyeScaleX,
+                                eyeStrokeScale = eyeRatioScale
+                            )
+                        }
                     }
                 }
             }

@@ -304,7 +304,7 @@ class BotFileWorkspace(
             .ifBlank { "default" }
 
     companion object {
-        const val MAX_FILE_BYTES = 512 * 1024L // 512 KB per file
+        const val MAX_FILE_BYTES = 2 * 1024 * 1024L // 2 MB per file
         const val MAX_FILES_PER_SCOPE = 200
         const val MAX_READ_CHARS = 16_000
     }

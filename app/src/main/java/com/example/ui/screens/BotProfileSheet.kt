@@ -27,7 +27,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DataObject
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
@@ -74,9 +75,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.domain.model.BOT_COLOR_PALETTE
 import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
+import androidx.compose.material.icons.outlined.DeleteOutline
 import com.example.domain.model.BotThread
 import com.example.domain.model.SELECTABLE_BOT_SHAPES
+import com.example.domain.model.resolveBotSection
 import com.example.ui.components.AnimatedBotPreview
 import com.example.ui.components.BotAvatar
 import com.example.ui.components.WithSafeTextToolbar
@@ -86,12 +90,14 @@ import com.example.ui.components.dismissWithTextCleanup
 fun BotProfileSheet(
     thread: BotThread,
     memories: List<BotMemory>,
+    customSections: Set<String> = emptySet(),
     computerStatusLabel: String,
     isComputerActive: Boolean,
     notificationsEnabled: Boolean,
     onOpenComputer: (DesktopApp, Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
-    onUpdateProfile: (String, String, BotAvatarShape, Long, String) -> Unit,
+    onMoveToSection: (String) -> Unit = {},
+    onUpdateProfile: (String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
     onOpenCrewOverview: () -> Unit,
     onOpenSettings: () -> Unit,
     onClearThread: () -> Unit,
@@ -100,6 +106,10 @@ fun BotProfileSheet(
     val context = LocalContext.current
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showMoveSectionDialog by remember { mutableStateOf(false) }
+    val resolvedSection = remember(thread, customSections) {
+        resolveBotSection(thread, customSections)
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -178,7 +188,7 @@ fun BotProfileSheet(
                                         onClick = {
                                             val shareText = buildString {
                                                 appendLine("${thread.title} (${thread.roleLabel})")
-                                                appendLine("Erinnerungen: ${memories.size}")
+                                                appendLine("Memories: ${memories.size}")
                                                 append(thread.systemInstruction.take(280))
                                             }
                                             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -218,7 +228,7 @@ fun BotProfileSheet(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Team-Bots") },
+                                    text = { Text("Team Bots") },
                                     leadingIcon = { Icon(Icons.Outlined.GridView, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
@@ -227,7 +237,7 @@ fun BotProfileSheet(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Einstellungen") },
+                                    text = { Text("Settings") },
                                     leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
@@ -238,7 +248,7 @@ fun BotProfileSheet(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "Chatverlauf leeren",
+                                            "Clear chat history",
                                             color = MaterialTheme.colorScheme.error
                                         )
                                     },
@@ -265,8 +275,10 @@ fun BotProfileSheet(
                     AnimatedBotPreview(
                         shape = thread.avatarShape,
                         accentHex = thread.accentHex,
-                        triggerKey = thread.id.hashCode() + thread.avatarShape.ordinal,
-                        size = 104.dp,
+                        triggerKey = thread.id.hashCode() + thread.avatarShape.ordinal + thread.avatarStyle.ordinal,
+                        size = 114.dp,
+                        style = thread.avatarStyle,
+                        showAmbientGlow = thread.avatarStyle == BotAvatarStyle.PLUSH,
                         interactive = true,
                         isThinking = isComputerActive
                     )
@@ -299,7 +311,7 @@ fun BotProfileSheet(
 
                     Spacer(modifier = Modifier.height(22.dp))
 
-                    // Primary Group: Bibliothek + Computer
+                    // Primary Group: Library + Hex + Decompiler + Computer
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -323,7 +335,7 @@ fun BotProfileSheet(
                             )
                             ProfileRowItem(
                                 icon = Icons.Outlined.DataObject,
-                                label = "Hex-Editor",
+                                label = "Hex Editor",
                                 trailingValue = "Bytecode",
                                 onClick = {
                                     onDismiss()
@@ -379,7 +391,7 @@ fun BotProfileSheet(
                             .padding(start = 6.dp, bottom = 8.dp)
                     )
 
-                    // Secondary Group: Erinnerungen + Skills + Benachrichtigungen
+                    // Secondary Group: Memories + Skills + Section + Notifications
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -390,7 +402,7 @@ fun BotProfileSheet(
                             ProfileRowItem(
                                 icon = Icons.Outlined.Memory,
                                 label = stringResource(R.string.profile_memories),
-                                trailingValue = "${memories.size} aktiv",
+                                trailingValue = "${memories.size} active",
                                 onClick = {
                                     onDismiss()
                                     onOpenComputer(DesktopApp.MEMORY, false)
@@ -407,6 +419,17 @@ fun BotProfileSheet(
                                 trailingValue = thread.roleLabel,
                                 onClick = { showEditDialog = true },
                                 modifier = Modifier.testTag("profile_row_skills")
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                            ProfileRowItem(
+                                icon = Icons.Outlined.DriveFileMove,
+                                label = stringResource(R.string.profile_section),
+                                trailingValue = resolvedSection,
+                                onClick = { showMoveSectionDialog = true },
+                                modifier = Modifier.testTag("profile_row_section")
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -451,11 +474,21 @@ fun BotProfileSheet(
     if (showEditDialog) {
         EditBotProfileDialog(
             thread = thread,
-            onSave = { title, role, shape, accent, instruction ->
-                onUpdateProfile(title, role, shape, accent, instruction)
+            onSave = { title, role, shape, accent, instruction, style ->
+                onUpdateProfile(title, role, shape, accent, instruction, style)
                 showEditDialog = false
             },
             onDismiss = { showEditDialog = false }
+        )
+    }
+
+    if (showMoveSectionDialog) {
+        MoveBotSectionDialog(
+            botTitle = thread.title,
+            currentSection = resolvedSection,
+            customSections = customSections,
+            onSelectSection = onMoveToSection,
+            onDismiss = { showMoveSectionDialog = false }
         )
     }
 }
@@ -511,7 +544,7 @@ private fun ProfileRowItem(
 @Composable
 private fun EditBotProfileDialog(
     thread: BotThread,
-    onSave: (String, String, BotAvatarShape, Long, String) -> Unit,
+    onSave: (String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
     onDismiss: () -> Unit
 ) {
     var title by remember(thread.id) { mutableStateOf(thread.title) }
@@ -519,6 +552,7 @@ private fun EditBotProfileDialog(
     var instruction by remember(thread.id) { mutableStateOf(thread.systemInstruction) }
     var shape by remember(thread.id) { mutableStateOf(thread.avatarShape) }
     var accent by remember(thread.id) { mutableLongStateOf(thread.accentHex) }
+    var avatarStyle by remember(thread.id) { mutableStateOf(thread.avatarStyle) }
 
     Dialog(onDismissRequest = onDismiss) {
         WithSafeTextToolbar {
@@ -538,9 +572,14 @@ private fun EditBotProfileDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Bot bearbeiten",
+                    text = "Edit Bot",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
+                )
+
+                BotStyleSegmentedControl(
+                    selectedStyle = avatarStyle,
+                    onSelectStyle = { avatarStyle = it }
                 )
 
                 Row(
@@ -565,9 +604,10 @@ private fun EditBotProfileDialog(
                             BotAvatar(
                                 shape = option,
                                 accentHex = accent,
-                                size = 28.dp,
-                                showSelectionRing = shape == option,
-                                eyeStyleArch = true,
+                                size = 32.dp,
+                                style = avatarStyle,
+                                showSelectionRing = false,
+                                eyeStyleArch = avatarStyle == BotAvatarStyle.FLAT,
                                 animated = shape == option
                             )
                         }
@@ -609,14 +649,14 @@ private fun EditBotProfileDialog(
                 OutlinedTextField(
                     value = role,
                     onValueChange = { role = it },
-                    label = { Text("Rolle / Skill") },
+                    label = { Text("Role / Skill") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = instruction,
                     onValueChange = { instruction = it },
-                    label = { Text("System-Instruktion") },
+                    label = { Text("System Instruction") },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
@@ -631,17 +671,17 @@ private fun EditBotProfileDialog(
                             dismissWithTextCleanup(dialogFocus, dialogKeyboard, dialogToolbar, onDismiss)
                         }
                     ) {
-                        Text("Abbrechen")
+                        Text("Cancel")
                     }
                     Button(
                         onClick = {
                             dismissWithTextCleanup(dialogFocus, dialogKeyboard, dialogToolbar) {
-                                onSave(title, role, shape, accent, instruction)
+                                onSave(title, role, shape, accent, instruction, avatarStyle)
                             }
                         },
                         enabled = title.isNotBlank()
                     ) {
-                        Text("Speichern")
+                        Text("Save")
                     }
                 }
             }

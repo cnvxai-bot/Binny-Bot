@@ -87,10 +87,10 @@ import com.example.ui.viewmodel.ComputerUiState
 enum class DesktopApp(val label: String) {
     TERMINAL("Terminal"),
     BROWSER("Browser"),
-    FILES("Dateien"),
-    HEX_EDITOR("Hex-Editor"),
+    FILES("Files"),
+    HEX_EDITOR("Hex Editor"),
     DECOMPILER("Decompiler"),
-    MEMORY("Speicher")
+    MEMORY("Memory")
 }
 
 @Composable
@@ -143,19 +143,19 @@ internal fun DesktopWindowChrome(
                 )
                 WindowControlButton(
                     icon = Icons.Outlined.Minimize,
-                    contentDescription = "Minimieren",
+                    contentDescription = "Minimize",
                     tint = chromeFg,
                     onClick = onMinimize
                 )
                 WindowControlButton(
                     icon = Icons.Outlined.CropSquare,
-                    contentDescription = "Maximieren",
+                    contentDescription = "Maximize",
                     tint = chromeFg,
                     onClick = onToggleMaximize
                 )
                 WindowControlButton(
                     icon = Icons.Outlined.Close,
-                    contentDescription = "Fenster schließen",
+                    contentDescription = "Close window",
                     tint = chromeFg,
                     onClick = onClose
                 )
@@ -246,7 +246,7 @@ internal fun DesktopTerminalContent(
             if (computerState.terminalHistory.isEmpty()) {
                 item(key = "term_hint") {
                     Text(
-                        text = "Bereit. Tippe 'help' oder nutze einen Schnellbefehl.",
+                        text = "Ready. Type 'help' or tap a quick command.",
                         style = MonoCodeStyle.copy(fontSize = 11.sp),
                         color = Color(0xFF8B949E)
                     )
@@ -326,7 +326,7 @@ internal fun DesktopTerminalContent(
             Box(modifier = Modifier.weight(1f)) {
                 if (commandInput.isEmpty()) {
                     Text(
-                        text = "Befehl eingeben…",
+                        text = "Enter command…",
                         style = MonoCodeStyle.copy(fontSize = 12.sp),
                         color = Color(0xFF6E7681)
                     )
@@ -428,7 +428,7 @@ internal fun DesktopBrowserContent(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Zurück",
+                    contentDescription = "Back",
                     tint = if (history.size > 1) lightText else mutedText.copy(alpha = 0.4f),
                     modifier = Modifier.size(16.dp)
                 )
@@ -441,7 +441,7 @@ internal fun DesktopBrowserContent(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "Neu laden",
+                    contentDescription = "Reload",
                     tint = lightText,
                     modifier = Modifier.size(16.dp)
                 )
@@ -466,7 +466,7 @@ internal fun DesktopBrowserContent(
                     Box(modifier = Modifier.weight(1f)) {
                         if (urlInput.isEmpty()) {
                             Text(
-                                text = "URL eingeben (z. B. https://example.com)",
+                                text = "Enter URL (e.g. https://example.com)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = mutedText,
                                 maxLines = 1,
@@ -498,7 +498,7 @@ internal fun DesktopBrowserContent(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                    contentDescription = "Öffnen",
+                    contentDescription = "Open",
                     tint = Color(0xFF0969DA),
                     modifier = Modifier.size(16.dp)
                 )
@@ -514,7 +514,7 @@ internal fun DesktopBrowserContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CircularProgressIndicator(color = Color(0xFF1A73E8), modifier = Modifier.size(28.dp))
-                        Text("Seite wird geladen…", style = MaterialTheme.typography.bodySmall, color = mutedText)
+                        Text("Loading page…", style = MaterialTheme.typography.bodySmall, color = mutedText)
                     }
                 }
             }
@@ -527,7 +527,7 @@ internal fun DesktopBrowserContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Seite konnte nicht geladen werden",
+                        text = "Failed to load page",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color(0xFFCF222E)
                     )
@@ -559,7 +559,7 @@ internal fun DesktopBrowserContent(
                         color = Color(0xFF0969DA)
                     )
                     Text(
-                        text = page.textContent.ifBlank { "(kein lesbarer Text gefunden)" },
+                        text = page.textContent.ifBlank { "(no readable text found)" },
                         style = MaterialTheme.typography.bodySmall,
                         color = lightText
                     )
@@ -625,7 +625,7 @@ internal fun DesktopBrowserContent(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Öffentliche HTTP/HTTPS-Seiten sicher lesen",
+                        text = "Safely browse public HTTP/HTTPS pages",
                         style = MaterialTheme.typography.bodySmall,
                         color = mutedText
                     )
@@ -701,10 +701,10 @@ internal fun DesktopFilesContent(
                     creatingNew = false
                     onCloseFile()
                 }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Zurück")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                 }
                 Text(
-                    text = if (creatingNew) "Neue Datei" else computerState.openFilePath.orEmpty(),
+                    text = if (creatingNew) "New File" else computerState.openFilePath.orEmpty(),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -717,7 +717,7 @@ internal fun DesktopFilesContent(
                     }) {
                         Icon(
                             Icons.Outlined.Code,
-                            contentDescription = "Im Decompiler öffnen",
+                            contentDescription = "Open in Decompiler",
                             tint = MaterialTheme.colorScheme.tertiary
                         )
                     }
@@ -726,7 +726,7 @@ internal fun DesktopFilesContent(
                     }) {
                         Icon(
                             Icons.Outlined.DataObject,
-                            contentDescription = "Im Hex-Editor öffnen",
+                            contentDescription = "Open in Hex Editor",
                             tint = MaterialTheme.colorScheme.secondary
                         )
                     }
@@ -736,7 +736,7 @@ internal fun DesktopFilesContent(
                     }) {
                         Icon(
                             Icons.Outlined.DeleteOutline,
-                            contentDescription = "Löschen",
+                            contentDescription = "Delete",
                             tint = MaterialTheme.colorScheme.error
                         )
                     }
@@ -747,7 +747,7 @@ internal fun DesktopFilesContent(
                 }) {
                     Icon(
                         Icons.Outlined.Save,
-                        contentDescription = "Speichern",
+                        contentDescription = "Save",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -756,7 +756,7 @@ internal fun DesktopFilesContent(
                 OutlinedTextField(
                     value = draftPath,
                     onValueChange = { draftPath = it },
-                    label = { Text("Pfad (z. B. notes/recon.md)") },
+                    label = { Text("Path (e.g. notes/recon.md)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -793,21 +793,21 @@ internal fun DesktopFilesContent(
             }
             Spacer(modifier = Modifier.weight(1f))
             IconButton(onClick = onRefresh) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Aktualisieren")
+                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
             }
             IconButton(onClick = {
                 draftPath = ""
                 draftContent = ""
                 creatingNew = true
             }) {
-                Icon(Icons.Outlined.Add, contentDescription = "Neue Datei", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Outlined.Add, contentDescription = "New File", tint = MaterialTheme.colorScheme.primary)
             }
         }
 
         if (computerState.workspaceFiles.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "Noch keine Dateien im ${computerState.fileScope.label}-Ordner.",
+                    text = "No files in the ${computerState.fileScope.label} folder yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -844,7 +844,7 @@ internal fun DesktopFilesContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (entry.isDirectory) "Ordner" else ApkInspectorService.formatByteSize(entry.sizeBytes),
+                                    text = if (entry.isDirectory) "Folder" else ApkInspectorService.formatByteSize(entry.sizeBytes),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -853,7 +853,7 @@ internal fun DesktopFilesContent(
                                 IconButton(onClick = { onOpenInHex(entry.relativePath, entry.scope) }) {
                                     Icon(
                                         Icons.Outlined.DataObject,
-                                        contentDescription = "Im Hex-Editor öffnen",
+                                        contentDescription = "Open in Hex Editor",
                                         tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -862,7 +862,7 @@ internal fun DesktopFilesContent(
                             IconButton(onClick = { onDeleteFile(entry.relativePath) }) {
                                 Icon(
                                     Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Löschen",
+                                    contentDescription = "Delete",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -898,7 +898,7 @@ internal fun DesktopMemoryContent(
         item(key = "desktop_mem_title") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Text("Erinnerungen (${memories.size})", style = MaterialTheme.typography.titleSmall)
+                Text("Memories (${memories.size})", style = MaterialTheme.typography.titleSmall)
             }
         }
         item(key = "desktop_mem_form") {
@@ -909,14 +909,14 @@ internal fun DesktopMemoryContent(
                 OutlinedTextField(
                     value = memKey,
                     onValueChange = { memKey = it },
-                    placeholder = { Text("Schlüssel") },
+                    placeholder = { Text("Key") },
                     singleLine = true,
                     modifier = Modifier.width(110.dp)
                 )
                 OutlinedTextField(
                     value = memValue,
                     onValueChange = { memValue = it },
-                    placeholder = { Text("Fakt") },
+                    placeholder = { Text("Fact") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -948,7 +948,7 @@ internal fun DesktopMemoryContent(
                         Text(mem.value, style = MaterialTheme.typography.bodySmall)
                     }
                     IconButton(onClick = { onDeleteMemory(mem.id) }) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Löschen", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -960,9 +960,9 @@ internal fun DesktopMemoryContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Verlauf (${toolLogs.size})", style = MaterialTheme.typography.titleSmall)
+                Text("History (${toolLogs.size})", style = MaterialTheme.typography.titleSmall)
                 if (toolLogs.isNotEmpty()) {
-                    TextButton(onClick = onClearToolLogs) { Text("Leeren") }
+                    TextButton(onClick = onClearToolLogs) { Text("Clear") }
                 }
             }
         }
@@ -988,7 +988,7 @@ internal fun DesktopMemoryContent(
                     Text(log.summary, style = MaterialTheme.typography.bodySmall)
                     if (!log.spawnedThreadId.isNullOrBlank()) {
                         TextButton(onClick = { onOpenSpawnedBot(log.spawnedThreadId) }) {
-                            Text("Bot öffnen")
+                            Text("Open Bot")
                         }
                     }
                 }

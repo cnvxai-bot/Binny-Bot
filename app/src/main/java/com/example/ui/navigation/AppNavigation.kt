@@ -102,7 +102,8 @@ fun BinnyLabApp(
                     onClearActiveThread = viewModel::clearActiveThreadMessages,
                     onToggleSectionExpanded = viewModel::toggleSectionExpanded,
                     onAddCustomSection = viewModel::addCustomSection,
-                    onDeleteCustomSection = viewModel::deleteCustomSection
+                    onDeleteCustomSection = viewModel::deleteCustomSection,
+                    onMoveBotToSection = viewModel::moveBotToSection
                 )
             }
 
@@ -111,8 +112,14 @@ fun BinnyLabApp(
                     threads = uiState.threads,
                     activeThreadId = uiState.activeThread?.id,
                     activeEngineLabel = uiState.activeEngineLabel,
+                    customSections = uiState.customSections,
                     onSelectThread = { id ->
                         viewModel.selectThread(id)
+                        navController.popBackStack()
+                    },
+                    onMoveBotToSection = viewModel::moveBotToSection,
+                    onDelegateTask = { targetThreadId, task ->
+                        viewModel.delegateTaskToBot(targetThreadId, task, openAfter = true)
                         navController.popBackStack()
                     },
                     onOpenCreateBot = { showCrewCreateDialog = true },
@@ -169,7 +176,10 @@ fun BinnyLabApp(
 
     if (showCrewCreateDialog) {
         CreateSpecialistBotDialog(
-            onConfirm = viewModel::createSpecialistBot,
+            customSections = uiState.customSections,
+            onConfirm = { title, role, shape, accent, instruction, style, section ->
+                viewModel.createSpecialistBot(title, role, shape, accent, instruction, style, section)
+            },
             onDismiss = { showCrewCreateDialog = false }
         )
     }

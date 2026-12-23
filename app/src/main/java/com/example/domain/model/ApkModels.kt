@@ -16,6 +16,21 @@ data class InstalledAppInfo(
     val isSystemApp: Boolean
 )
 
+enum class BinaryArtifactKind(val label: String) {
+    DEX("DEX Bytecode"),
+    NATIVE_SO("Native Shared Library (.so)"),
+    MANIFEST("Binary Manifest")
+}
+
+data class ExtractedApkBinary(
+    val archivePath: String,
+    val workspacePath: String,
+    val kind: BinaryArtifactKind,
+    val totalBytes: Long,
+    val extractedBytes: Long,
+    val isTruncated: Boolean = false
+)
+
 data class ApkInspectionReport(
     val source: ApkSource,
     val displayName: String,
@@ -34,7 +49,8 @@ data class ApkInspectionReport(
     val signingCertSha256: String?,
     val componentsSummary: String,
     val entryCount: Int,
-    val isTruncated: Boolean = false
+    val isTruncated: Boolean = false,
+    val extractedBinaries: List<ExtractedApkBinary> = emptyList()
 ) {
     fun toShortSummary(formattedSize: String): String {
         val parts = buildList {
@@ -42,6 +58,7 @@ data class ApkInspectionReport(
             if (dexCount > 0) add("$dexCount DEX")
             if (nativeAbis.isNotEmpty()) add(nativeAbis.joinToString("/"))
             if (detectedFrameworks.isNotEmpty()) add(detectedFrameworks.first())
+            if (extractedBinaries.isNotEmpty()) add("${extractedBinaries.size} extracted")
         }
         return parts.joinToString(" · ")
     }
@@ -65,6 +82,17 @@ data class ApkInspectionReport(
         appendLine("Components: $componentsSummary")
         if (!signingCertSha256.isNullOrBlank()) {
             appendLine("Signing Cert SHA-256: $signingCertSha256")
+        }
+        if (extractedBinaries.isNotEmpty()) {
+            appendLine("Extracted Workspace Binaries (${extractedBinaries.size}, inspect via hexdump/strings/read_file):")
+            extractedBinaries.forEach { bin ->
+                val sliceNote = if (bin.isTruncated) {
+                    " [first ${bin.extractedBytes} of ${bin.totalBytes} bytes]"
+                } else {
+                    " [${bin.extractedBytes} bytes]"
+                }
+                appendLine("- ${bin.workspacePath} (${bin.kind.label}, archive: ${bin.archivePath}$sliceNote)")
+            }
         }
         if (permissions.isNotEmpty()) {
             val preview = permissions.take(25)

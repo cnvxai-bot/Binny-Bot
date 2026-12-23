@@ -739,12 +739,12 @@ private fun HexEditorEmptyState(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Hex-Editor",
+                text = "Hex Editor",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "Öffne eine Datei aus dem Workspace oder importiere eine Binärdatei (.dex, .so, .bin, .apk, bis 512 KB).",
+                text = "Open a file from the workspace or import a binary (.dex, .so, .bin, .apk, up to 2 MB).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -760,7 +760,7 @@ private fun HexEditorEmptyState(
             ) {
                 Icon(Icons.Outlined.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Importieren", maxLines = 1)
+                Text("Import", maxLines = 1)
             }
             OutlinedButton(
                 onClick = { onCreateEmptyBuffer("patch.bin") },
@@ -768,13 +768,13 @@ private fun HexEditorEmptyState(
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Neue .bin", maxLines = 1)
+                Text("New .bin", maxLines = 1)
             }
         }
 
         if (workspaceFiles.isNotEmpty()) {
             Text(
-                text = "Workspace-Dateien",
+                text = "Workspace Files",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

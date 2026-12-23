@@ -27,8 +27,14 @@ class AgentToolExecutor(
         instruction: String,
         initialMessage: String?,
         shape: BotAvatarShape,
-        accentHex: Long
+        accentHex: Long,
+        section: String?
     ) -> BotThread,
+    private val onDelegateToBot: suspend (
+        botQuery: String,
+        task: String,
+        sharedFile: String?
+    ) -> Pair<BotThread, String>,
     private val onRunHelper: suspend (
         helperName: String,
         helperInstruction: String,
@@ -194,6 +200,28 @@ class AgentToolExecutor(
                     )
                 }
 
+                "delegate_to_bot" -> {
+                    if (!allowSpawningAndHelpers) {
+                        throw SecurityException("Delegated specialists cannot nest further team delegations.")
+                    }
+                    val targetBot = request.args["bot"].orEmpty().trim()
+                    val task = request.args["task"].orEmpty().trim()
+                    val sharedFile = request.args["sharedFile"]?.trim()?.takeIf { it.isNotEmpty() }
+                    if (targetBot.isEmpty() || task.isEmpty()) {
+                        throw IllegalArgumentException("delegate_to_bot requires non-empty bot and task.")
+                    }
+                    val (resolvedBot, specialistReply) = onDelegateToBot(targetBot, task, sharedFile)
+                    ToolExecutionResult(
+                        tool = request.tool,
+                        summary = "Delegated to ${resolvedBot.title}",
+                        output = specialistReply,
+                        isSuccess = true,
+                        durationMs = elapsedMs(startNs),
+                        helperBotName = resolvedBot.title,
+                        spawnedThreadId = resolvedBot.id
+                    )
+                }
+
                 "spawn_bot" -> {
                     if (!allowSpawningAndHelpers) {
                         throw SecurityException("Short-lived helpers cannot spawn new bots.")
@@ -204,16 +232,18 @@ class AgentToolExecutor(
                     val instruction = request.args["instruction"].orEmpty().trim()
                         .ifBlank { "You are $name, a specialist bot spawned in BinnyLab." }
                     val initialMessage = request.args["initialMessage"]?.trim()?.takeIf { it.isNotEmpty() }
+                    val section = request.args["section"]?.trim()?.takeIf { it.isNotEmpty() }
                     val shape = SELECTABLE_BOT_SHAPES.find {
                         it.name.equals(request.args["shape"], ignoreCase = true)
                     } ?: SELECTABLE_BOT_SHAPES.random()
                     val accent = BOT_COLOR_PALETTE.drop(1).random()
 
-                    val spawned = onSpawnBot(name, role, instruction, initialMessage, shape, accent)
+                    val spawned = onSpawnBot(name, role, instruction, initialMessage, shape, accent, section)
+                    val sectionNote = section?.let { ", section=$it" }.orEmpty()
                     ToolExecutionResult(
                         tool = request.tool,
                         summary = "Spawned bot: ${spawned.title}",
-                        output = "Created new bot '${spawned.title}' (id=${spawned.id}, role=${spawned.roleLabel})." +
+                        output = "Created new bot '${spawned.title}' (id=${spawned.id}, role=${spawned.roleLabel}$sectionNote)." +
                             if (initialMessage != null) " Seeded with initial task." else "",
                         isSuccess = true,
                         durationMs = elapsedMs(startNs),

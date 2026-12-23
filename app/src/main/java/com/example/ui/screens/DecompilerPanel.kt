@@ -117,7 +117,7 @@ fun DecompilerPanel(
                 },
                 modifier = Modifier.testTag("decompiler_load_sample_button")
             ) {
-                Text("Beispiel", style = MaterialTheme.typography.labelSmall)
+                Text("Sample", style = MaterialTheme.typography.labelSmall)
             }
 
             IconButton(
@@ -200,7 +200,7 @@ fun DecompilerPanel(
             },
             placeholder = {
                 Text(
-                    "Smali-Code oder Dalvik-Hex (z. B. 12 10 0F 00) einfügen…",
+                    "Paste Smali code or Dalvik hex (e.g. 12 10 0F 00)…",
                     style = MonoCodeStyle.copy(fontSize = 11.sp)
                 )
             },
@@ -266,7 +266,7 @@ fun DecompilerPanel(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Füge Smali oder rohes Dalvik-Hex ein, sende Bytes aus dem Hex-Editor oder tippe auf 'Beispiel'.",
+                        text = "Paste Smali or raw Dalvik hex, send bytes from the Hex Editor, or tap 'Sample'.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -305,17 +305,17 @@ fun DecompilerPanel(
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DecompilerStatRow("Erkannter Modus", output.detectedMode.label)
-                            output.stats.className?.let { DecompilerStatRow("Klasse", it) }
-                            DecompilerStatRow("Methoden", output.stats.methodCount.toString())
-                            DecompilerStatRow("Instruktionen", output.stats.instructionCount.toString())
-                            DecompilerStatRow("Verzweigungen", output.stats.branchCount.toString())
-                            DecompilerStatRow("Aufrufe", output.stats.callCount.toString())
+                            DecompilerStatRow("Detected Mode", output.detectedMode.label)
+                            output.stats.className?.let { DecompilerStatRow("Class", it) }
+                            DecompilerStatRow("Methods", output.stats.methodCount.toString())
+                            DecompilerStatRow("Instructions", output.stats.instructionCount.toString())
+                            DecompilerStatRow("Branches", output.stats.branchCount.toString())
+                            DecompilerStatRow("Calls", output.stats.callCount.toString())
 
                             if (output.stats.stringLiterals.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Gefundene Strings (${output.stats.stringLiterals.size})",
+                                    text = "String Literals (${output.stats.stringLiterals.size})",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

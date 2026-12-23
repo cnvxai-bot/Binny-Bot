@@ -4,6 +4,7 @@ import com.example.domain.model.BotMemory
 import com.example.domain.model.BotThread
 import com.example.domain.model.ToolCallRequest
 import com.example.domain.model.ToolExecutionResult
+import com.example.domain.model.resolveBotSection
 import org.json.JSONObject
 
 object AgentToolProtocol {
@@ -19,7 +20,8 @@ object AgentToolProtocol {
         memories: List<BotMemory>,
         workspaceListing: String,
         existingBots: List<BotThread>,
-        allowSpawningAndHelpers: Boolean = true
+        allowSpawningAndHelpers: Boolean = true,
+        customSections: Set<String> = emptySet()
     ): String = buildString {
         appendLine(baseInstruction.trim())
         appendLine()
@@ -40,7 +42,8 @@ object AgentToolProtocol {
             appendLine()
             appendLine("## Existing Team Bots")
             existingBots.take(15).forEach { b ->
-                appendLine("- ${b.title} (${b.roleLabel})")
+                val section = resolveBotSection(b, customSections)
+                appendLine("- ${b.title} (id=${b.id}, role=${b.roleLabel}, section=$section)")
             }
         }
         appendLine()
@@ -60,7 +63,8 @@ object AgentToolProtocol {
         appendLine("- save_memory: args {key, value, category?}. Persists important facts across turns.")
         appendLine("- delete_memory: args {key}.")
         if (allowSpawningAndHelpers) {
-            appendLine("- spawn_bot: args {name, role?, instruction, initialMessage?}. Permanently creates a new specialist bot with its own ongoing thread, memory, and files.")
+            appendLine("- delegate_to_bot: args {bot, task, sharedFile?}. Delegates a focused sub-task to an existing specialist bot from Existing Team Bots (using its own memories, workspace, and /shared files), logs the handoff in its thread, and returns its answer.")
+            appendLine("- spawn_bot: args {name, role?, section?, instruction, initialMessage?}. Permanently creates a new specialist bot with its own ongoing thread, memory, files, and optional sidebar section.")
             appendLine("- run_helper: args {name, instruction, task}. Runs a short-lived ephemeral helper sub-agent INSIDE the current turn (no new thread) and returns its result.")
         }
     }.trim()
@@ -108,6 +112,7 @@ object AgentToolProtocol {
         "search_files" -> "Searching files for \"${request.args["query"].orEmpty().take(32)}\""
         "save_memory" -> "Saving memory: ${request.args["key"].orEmpty()}"
         "delete_memory" -> "Removing memory: ${request.args["key"].orEmpty()}"
+        "delegate_to_bot" -> "Delegating to ${request.args["bot"].orEmpty()}…"
         "spawn_bot" -> "Spawning bot: ${request.args["name"].orEmpty()}"
         "run_helper" -> "Running helper: ${request.args["name"].orEmpty()}"
         else -> "Running tool: ${request.tool}"

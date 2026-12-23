@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
 import com.example.domain.model.BotThread
 import com.example.domain.model.FileScope
@@ -237,7 +238,8 @@ fun BotDesktopScreen(
                     shape = thread.avatarShape,
                     accentHex = thread.accentHex,
                     size = 26.dp,
-                    eyeStyleArch = true,
+                    style = thread.avatarStyle,
+                    eyeStyleArch = thread.avatarStyle == BotAvatarStyle.FLAT,
                     animated = true,
                     interactive = true,
                     isThinking = isBotStreaming
@@ -411,7 +413,7 @@ fun BotDesktopScreen(
                             Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Outlined.Keyboard,
-                                    contentDescription = "Terminal-Eingabe öffnen",
+                                    contentDescription = "Open terminal input",
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -435,7 +437,7 @@ fun BotDesktopScreen(
                                         .background(LocalWorkspaceColors.current.success)
                                 )
                                 Text(
-                                    text = "Du steuerst",
+                                    text = "You have control",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White
                                 )
@@ -489,11 +491,11 @@ fun BotDesktopScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Dieser isolierte Computer gibt ${thread.title} ein eigenes Terminal, persistente Dateien (Bot & Shared), einen sicheren HTTP/HTTPS-Browser und Erinnerungen.",
+                        "This isolated computer gives ${thread.title} its own terminal, persistent files (Bot & Shared), a safe HTTP/HTTPS browser, Hex Editor, Decompiler, and memories.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "• Tippe auf Taskleisten-Symbole, um Terminal, Browser, Dateien oder Speicher zu öffnen.\n• Ziehe Fenster an der Titelleiste oder maximiere sie.\n• Nutze 'Steuerung übernehmen', um direkt Befehle einzugeben oder den Mauszeiger zu bewegen.",
+                        "• Tap taskbar icons to open Terminal, Browser, Files, Hex Editor, Decompiler, or Memory.\n• Drag windows by the title bar or maximize them.\n• Use 'Take control' to type commands directly or move the desktop cursor.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -501,7 +503,7 @@ fun BotDesktopScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showHelpDialog = false }) {
-                    Text("Verstanden")
+                    Text("Got it")
                 }
             }
         )
@@ -559,7 +561,7 @@ private fun LiveDesktopFrame(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
     val clockDate = remember {
-        SimpleDateFormat("dd.MM.", Locale.getDefault()).format(Date())
+        SimpleDateFormat("MMM d", Locale.US).format(Date())
     }
 
     BoxWithConstraints(
@@ -620,10 +622,10 @@ private fun LiveDesktopFrame(
                 val title = when (activeApp) {
                     DesktopApp.TERMINAL -> "Terminal — $botSlug@sandbox"
                     DesktopApp.BROWSER -> computerState.browserResult?.title ?: "New Tab — BinnyLab Browser"
-                    DesktopApp.FILES -> "Bibliothek — ${computerState.fileScope.label}"
-                    DesktopApp.HEX_EDITOR -> "Hex-Editor — ${computerState.hexFile?.filePath ?: "Bytecode"}"
+                    DesktopApp.FILES -> "Library — ${computerState.fileScope.label}"
+                    DesktopApp.HEX_EDITOR -> "Hex Editor — ${computerState.hexFile?.filePath ?: "Bytecode"}"
                     DesktopApp.DECOMPILER -> "Pseudo-Code Decompiler"
-                    DesktopApp.MEMORY -> "Speicher & Verlauf"
+                    DesktopApp.MEMORY -> "Memory & History"
                 }
 
                 DesktopWindowChrome(
@@ -753,7 +755,7 @@ private fun LiveDesktopFrame(
 
                         TaskbarIconButton(
                             isSelected = activeApp == DesktopApp.FILES,
-                            contentDescription = "Dateien",
+                            contentDescription = "Files",
                             onClick = { onSelectApp(DesktopApp.FILES) },
                             modifier = Modifier.testTag("taskbar_files")
                         ) {
@@ -798,7 +800,7 @@ private fun LiveDesktopFrame(
 
                         TaskbarIconButton(
                             isSelected = activeApp == DesktopApp.HEX_EDITOR,
-                            contentDescription = "Hex-Editor",
+                            contentDescription = "Hex Editor",
                             onClick = { onSelectApp(DesktopApp.HEX_EDITOR) },
                             modifier = Modifier.testTag("taskbar_hex_editor")
                         ) {
@@ -826,7 +828,7 @@ private fun LiveDesktopFrame(
 
                         TaskbarIconButton(
                             isSelected = activeApp == DesktopApp.MEMORY,
-                            contentDescription = "Speicher",
+                            contentDescription = "Memory",
                             onClick = { onSelectApp(DesktopApp.MEMORY) },
                             modifier = Modifier.testTag("taskbar_memory")
                         ) {

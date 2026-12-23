@@ -66,16 +66,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
+import com.example.domain.model.WorkspaceSections
+import com.example.domain.model.resolveBotSection
 import com.example.ui.components.BotAvatar
 import com.example.ui.components.WithSafeTextToolbar
 import com.example.ui.components.dismissWithTextCleanup
 import com.example.ui.theme.LocalWorkspaceColors
-
-private const val SECTION_RE = "Reverse Engineering"
-private const val SECTION_FEATURE = "Feature Reconstruction"
-private const val SECTION_CLEAN_ROOM = "Clean-room"
-private const val SECTION_UNASSIGNED = "Nicht zugewiesen"
 
 private data class SidebarSectionUiModel(
     val key: String,
@@ -100,15 +98,18 @@ fun WorkspaceSidebar(
     onOpenSettings: () -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    onOpenCreateBot: () -> Unit,
+    onOpenCreateBot: (String?) -> Unit,
     onToggleSectionExpanded: (String) -> Unit,
     onAddCustomSection: (String) -> Unit,
     onDeleteCustomSection: (String) -> Unit,
+    onMoveBotToSection: (String, String) -> Unit,
     modifier: Modifier = Modifier,
     thinkingThreadId: String? = null
 ) {
     val workspaceColors = LocalWorkspaceColors.current
     var showAddSectionDialog by remember { mutableStateOf(false) }
+    var assignBotsSection by remember { mutableStateOf<String?>(null) }
+    var moveTargetBot by remember { mutableStateOf<BotThread?>(null) }
 
     val orderedThreads = remember(threads) {
         threads.sortedWith(compareByDescending<BotThread> { it.isFeatured }.thenBy { it.sortOrder })
@@ -164,7 +165,7 @@ fun WorkspaceSidebar(
                         },
                         onClick = {
                             showAddMenu = false
-                            onOpenCreateBot()
+                            onOpenCreateBot(null)
                         },
                         modifier = Modifier.testTag("menu_new_bot_item")
                     )
@@ -285,14 +286,16 @@ fun WorkspaceSidebar(
                         thinkingThreadId = thinkingThreadId,
                         onToggleExpand = { onToggleSectionExpanded(section.key) },
                         onSelectThread = onSelectThread,
-                        onOpenCreateBot = onOpenCreateBot,
+                        onOpenCreateBot = { onOpenCreateBot(section.key) },
+                        onAssignBots = { assignBotsSection = section.key },
+                        onMoveBot = { thread -> moveTargetBot = thread },
                         onOpenCrewOverview = onOpenCrewOverview,
                         onDeleteSection = { onDeleteCustomSection(section.key) }
                     )
                 }
             }
 
-            // "+ Abschnitt" Pill Button
+            // "+ Section" Pill Button
             item(key = "add_section_button") {
                 Box(
                     modifier = Modifier
@@ -342,7 +345,7 @@ fun WorkspaceSidebar(
             onOpenComputerTerminal = onOpenComputerTerminal,
             onOpenNotifications = onOpenNotifications,
             onOpenCrewOverview = onOpenCrewOverview,
-            onOpenCreateBot = onOpenCreateBot
+            onOpenCreateBot = { onOpenCreateBot(null) }
         )
     }
 
@@ -353,6 +356,28 @@ fun WorkspaceSidebar(
                 showAddSectionDialog = false
             },
             onDismiss = { showAddSectionDialog = false }
+        )
+    }
+
+    assignBotsSection?.let { secName ->
+        AssignBotsToSectionDialog(
+            sectionName = secName,
+            threads = orderedThreads,
+            customSections = customSections,
+            onMoveBotToSection = onMoveBotToSection,
+            onDismiss = { assignBotsSection = null }
+        )
+    }
+
+    moveTargetBot?.let { bot ->
+        MoveBotSectionDialog(
+            botTitle = bot.title,
+            currentSection = resolveBotSection(bot, customSections),
+            customSections = customSections,
+            onSelectSection = { targetSection ->
+                onMoveBotToSection(bot.id, targetSection)
+            },
+            onDismiss = { moveTargetBot = null }
         )
     }
 }
@@ -388,7 +413,8 @@ private fun FeaturedGridBotItem(
                 shape = thread.avatarShape,
                 accentHex = thread.accentHex,
                 size = 68.dp,
-                tiltInPicker = true,
+                style = thread.avatarStyle,
+                tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
                 animated = true,
                 isThinking = isThinking,
                 externalReactionTrigger = bounceCount
@@ -441,6 +467,8 @@ private fun SidebarSectionRow(
     onToggleExpand: () -> Unit,
     onSelectThread: (String) -> Unit,
     onOpenCreateBot: () -> Unit,
+    onAssignBots: () -> Unit,
+    onMoveBot: (BotThread) -> Unit,
     onOpenCrewOverview: () -> Unit,
     onDeleteSection: () -> Unit
 ) {
@@ -480,7 +508,15 @@ private fun SidebarSectionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                if (section.bots.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = section.bots.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
                 Icon(
                     imageVector = Icons.Outlined.KeyboardArrowDown,
                     contentDescription = null,
@@ -511,6 +547,13 @@ private fun SidebarSectionRow(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.section_assign_bots)) },
+                            onClick = {
+                                showMenu = false
+                                onAssignBots()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.menu_new_bot)) },
                             onClick = {
@@ -552,19 +595,35 @@ private fun SidebarSectionRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (section.bots.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.section_empty_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onAssignBots)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.section_empty_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = stringResource(R.string.section_assign_short),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 } else {
                     section.bots.forEach { thread ->
                         CompactSectionBotRow(
                             thread = thread,
                             isActive = thread.id == activeThreadId,
                             isThinking = thread.id == thinkingThreadId,
-                            onClick = { onSelectThread(thread.id) }
+                            onClick = { onSelectThread(thread.id) },
+                            onMoveClick = { onMoveBot(thread) }
                         )
                     }
                 }
@@ -578,7 +637,8 @@ private fun CompactSectionBotRow(
     thread: BotThread,
     isActive: Boolean,
     isThinking: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onMoveClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(12.dp)
     var bounceCount by remember { mutableStateOf(0) }
@@ -600,16 +660,17 @@ private fun CompactSectionBotRow(
                 bounceCount++
                 onClick()
             }
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
             .testTag("section_bot_item_${thread.id}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         BotAvatar(
             shape = thread.avatarShape,
             accentHex = thread.accentHex,
             size = 26.dp,
-            tiltInPicker = true,
+            style = thread.avatarStyle,
+            tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
             animated = true,
             isThinking = isThinking,
             externalReactionTrigger = bounceCount
@@ -633,6 +694,17 @@ private fun CompactSectionBotRow(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
         )
+        IconButton(
+            onClick = onMoveClick,
+            modifier = Modifier.testTag("move_bot_section_button_${thread.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.MoreHoriz,
+                contentDescription = stringResource(R.string.cd_move_bot_section),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -868,63 +940,28 @@ private fun buildSidebarSections(
     threads: List<BotThread>,
     customSections: Set<String>
 ): List<SidebarSectionUiModel> {
-    val reBots = mutableListOf<BotThread>()
-    val featureBots = mutableListOf<BotThread>()
-    val cleanBots = mutableListOf<BotThread>()
-    val unassignedBots = mutableListOf<BotThread>()
+    val buckets = linkedMapOf<String, MutableList<BotThread>>()
+    WorkspaceSections.BUILT_IN.forEach { buckets[it] = mutableListOf() }
+    customSections.sorted().forEach { buckets[it] = mutableListOf() }
+    buckets[WorkspaceSections.UNASSIGNED] = mutableListOf()
 
     threads.forEach { thread ->
-        val haystack = "${thread.id} ${thread.title} ${thread.roleLabel}".lowercase()
-        when {
-            thread.id in setOf("reverse-engineering", "smali", "grok-bot") ||
-                haystack.contains("reverse") ||
-                haystack.contains("smali") ||
-                haystack.contains("bytecode") ||
-                haystack.contains("gitreverse") ||
-                haystack.contains("apk") ||
-                haystack.contains("elf") ||
-                haystack.contains("hex") -> reBots.add(thread)
-
-            thread.id in setOf("code-to-prompt", "chief") ||
-                haystack.contains("feature") ||
-                haystack.contains("prompt") ||
-                haystack.contains("compiler") ||
-                haystack.contains("coding") ||
-                haystack.contains("reconstruct") -> featureBots.add(thread)
-
-            thread.id in setOf("pr-reviewer", "testbot") ||
-                haystack.contains("clean") ||
-                haystack.contains("review") ||
-                haystack.contains("test") ||
-                haystack.contains("audit") -> cleanBots.add(thread)
-
-            else -> unassignedBots.add(thread)
-        }
+        val resolved = resolveBotSection(thread, customSections)
+        buckets.getOrPut(resolved) { mutableListOf() }.add(thread)
     }
 
-    val result = mutableListOf(
-        SidebarSectionUiModel(
-            key = SECTION_RE,
-            label = SECTION_RE,
-            hasOverflowMenu = true,
-            isCustom = false,
-            bots = reBots
-        ),
-        SidebarSectionUiModel(
-            key = SECTION_FEATURE,
-            label = SECTION_FEATURE,
-            hasOverflowMenu = true,
-            isCustom = false,
-            bots = featureBots
-        ),
-        SidebarSectionUiModel(
-            key = SECTION_CLEAN_ROOM,
-            label = SECTION_CLEAN_ROOM,
-            hasOverflowMenu = true,
-            isCustom = false,
-            bots = cleanBots
+    val result = mutableListOf<SidebarSectionUiModel>()
+    WorkspaceSections.BUILT_IN.forEach { sec ->
+        result.add(
+            SidebarSectionUiModel(
+                key = sec,
+                label = sec,
+                hasOverflowMenu = true,
+                isCustom = false,
+                bots = buckets[sec].orEmpty()
+            )
         )
-    )
+    }
 
     customSections.sorted().forEach { name ->
         result.add(
@@ -933,18 +970,18 @@ private fun buildSidebarSections(
                 label = name,
                 hasOverflowMenu = true,
                 isCustom = true,
-                bots = emptyList()
+                bots = buckets[name].orEmpty()
             )
         )
     }
 
     result.add(
         SidebarSectionUiModel(
-            key = SECTION_UNASSIGNED,
-            label = SECTION_UNASSIGNED,
+            key = WorkspaceSections.UNASSIGNED,
+            label = WorkspaceSections.UNASSIGNED,
             hasOverflowMenu = false,
             isCustom = false,
-            bots = unassignedBots
+            bots = buckets[WorkspaceSections.UNASSIGNED].orEmpty()
         )
     )
 

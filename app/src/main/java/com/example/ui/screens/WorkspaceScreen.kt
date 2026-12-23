@@ -27,8 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.FileScope
 import com.example.ui.viewmodel.WorkspaceUiState
 import kotlinx.coroutines.launch
@@ -51,7 +54,7 @@ fun WorkspaceScreen(
     onSendMessage: (String) -> Unit,
     onRunTriage: (String?) -> Unit,
     onDismissError: () -> Unit,
-    onCreateBot: (String, String, BotAvatarShape, Long, String) -> Unit,
+    onCreateBot: (String, String, BotAvatarShape, Long, String, BotAvatarStyle, String?) -> Unit,
     onRunTerminalCommand: (String) -> Unit,
     onClearTerminalHistory: () -> Unit,
     onSelectFileScope: (FileScope) -> Unit,
@@ -69,15 +72,17 @@ fun WorkspaceScreen(
     onAddBotMemory: (String, String, String) -> Unit,
     onDeleteBotMemory: (Long) -> Unit,
     onClearBotToolLogs: () -> Unit,
-    onUpdateBotProfile: (String, String, String, BotAvatarShape, Long, String) -> Unit,
+    onUpdateBotProfile: (String, String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
     onSetBotNotificationsEnabled: (String, Boolean) -> Unit,
     onClearActiveThread: () -> Unit,
     onToggleSectionExpanded: (String) -> Unit,
     onAddCustomSection: (String) -> Unit,
-    onDeleteCustomSection: (String) -> Unit
+    onDeleteCustomSection: (String) -> Unit,
+    onMoveBotToSection: (String, String) -> Unit
 ) {
     var showNotifications by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
+    var pendingCreateSection by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showInstalledAppsSheet by remember { mutableStateOf(false) }
     var showBotProfileSheet by remember { mutableStateOf(false) }
@@ -140,10 +145,14 @@ fun WorkspaceScreen(
                             onOpenSettings = onOpenSettings,
                             onToggleSearch = onToggleSearch,
                             onSearchQueryChange = onSearchQueryChange,
-                            onOpenCreateBot = { showCreateBotDialog = true },
+                            onOpenCreateBot = { section ->
+                                pendingCreateSection = section
+                                showCreateBotDialog = true
+                            },
                             onToggleSectionExpanded = onToggleSectionExpanded,
                             onAddCustomSection = onAddCustomSection,
                             onDeleteCustomSection = onDeleteCustomSection,
+                            onMoveBotToSection = onMoveBotToSection,
                             modifier = Modifier.width(320.dp),
                             thinkingThreadId = thinkingThreadId
                         )
@@ -182,6 +191,12 @@ fun WorkspaceScreen(
                         onOpenAttachmentSheet = { showAttachSheet = true },
                         onClearAttachment = onClearAttachment,
                         onClearAttachedApk = onClearAttachedApk,
+                        onOpenExtractedBinary = { bin ->
+                            onOpenHexFile(bin.workspacePath, FileScope.BOT)
+                            desktopInitialApp = DesktopApp.HEX_EDITOR
+                            desktopPlayIntro = false
+                            showDesktopScreen = true
+                        },
                         onRunTriage = { onRunTriage(null) },
                         onClearThread = onClearActiveThread,
                         onSendMessage = onSendMessage,
@@ -243,10 +258,14 @@ fun WorkspaceScreen(
                             },
                             onToggleSearch = onToggleSearch,
                             onSearchQueryChange = onSearchQueryChange,
-                            onOpenCreateBot = { showCreateBotDialog = true },
+                            onOpenCreateBot = { section ->
+                                pendingCreateSection = section
+                                showCreateBotDialog = true
+                            },
                             onToggleSectionExpanded = onToggleSectionExpanded,
                             onAddCustomSection = onAddCustomSection,
                             onDeleteCustomSection = onDeleteCustomSection,
+                            onMoveBotToSection = onMoveBotToSection,
                             thinkingThreadId = drawerThinkingThreadId
                         )
                     }
@@ -279,6 +298,12 @@ fun WorkspaceScreen(
                     onOpenAttachmentSheet = { showAttachSheet = true },
                     onClearAttachment = onClearAttachment,
                     onClearAttachedApk = onClearAttachedApk,
+                    onOpenExtractedBinary = { bin ->
+                        onOpenHexFile(bin.workspacePath, FileScope.BOT)
+                        desktopInitialApp = DesktopApp.HEX_EDITOR
+                        desktopPlayIntro = false
+                        showDesktopScreen = true
+                    },
                     onRunTriage = { onRunTriage(null) },
                     onClearThread = onClearActiveThread,
                     onSendMessage = onSendMessage,
@@ -339,8 +364,13 @@ fun WorkspaceScreen(
 
     if (showCreateBotDialog) {
         CreateSpecialistBotDialog(
+            customSections = uiState.customSections,
+            initialSection = pendingCreateSection,
             onConfirm = onCreateBot,
-            onDismiss = { showCreateBotDialog = false }
+            onDismiss = {
+                showCreateBotDialog = false
+                pendingCreateSection = null
+            }
         )
     }
 
@@ -354,7 +384,12 @@ fun WorkspaceScreen(
         BotProfileSheet(
             thread = activeThread,
             memories = uiState.activeMemories,
-            computerStatusLabel = if (isBotActive) "Aktiv" else "Idle",
+            customSections = uiState.customSections,
+            computerStatusLabel = if (isBotActive) {
+                stringResource(R.string.computer_status_active)
+            } else {
+                stringResource(R.string.computer_status_idle)
+            },
             isComputerActive = isBotActive,
             notificationsEnabled = activeThread.id !in uiState.mutedBotIds,
             onOpenComputer = { app, playIntro ->
@@ -365,8 +400,11 @@ fun WorkspaceScreen(
             onToggleNotifications = { enabled ->
                 onSetBotNotificationsEnabled(activeThread.id, enabled)
             },
-            onUpdateProfile = { title, role, shape, accent, instruction ->
-                onUpdateBotProfile(activeThread.id, title, role, shape, accent, instruction)
+            onMoveToSection = { targetSection ->
+                onMoveBotToSection(activeThread.id, targetSection)
+            },
+            onUpdateProfile = { title, role, shape, accent, instruction, style ->
+                onUpdateBotProfile(activeThread.id, title, role, shape, accent, instruction, style)
             },
             onOpenCrewOverview = onOpenCrewOverview,
             onOpenSettings = onOpenSettings,

@@ -8,12 +8,17 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import com.example.data.computer.BotFileWorkspace
 import com.example.domain.model.ApkInspectionReport
 import com.example.domain.model.ApkSource
+import com.example.domain.model.BinaryArtifactKind
+import com.example.domain.model.ExtractedApkBinary
+import com.example.domain.model.FileScope
 import com.example.domain.model.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -83,7 +88,11 @@ class ApkInspectorService(private val context: Context) {
             apps.sortedBy { it.appLabel.lowercase(Locale.ROOT) }
         }
 
-    suspend fun inspectInstalledApp(packageName: String): ApkInspectionReport =
+    suspend fun inspectInstalledApp(
+        packageName: String,
+        workspace: BotFileWorkspace? = null,
+        threadId: String? = null
+    ): ApkInspectionReport =
         withContext(Dispatchers.IO) {
             val flags = detailedPackageFlags()
             val pkgInfo = getPackageInfoCompat(packageName, flags)
@@ -102,6 +111,16 @@ class ApkInspectorService(private val context: Context) {
             }.getOrDefault(packageName).ifBlank { packageName }
 
             val zipScan = scanZipFile(apkFile)
+            val extracted = if (workspace != null && !threadId.isNullOrBlank()) {
+                extractBinariesFromZip(
+                    zipFile = apkFile,
+                    packageName = pkgInfo.packageName ?: packageName,
+                    workspace = workspace,
+                    threadId = threadId
+                )
+            } else {
+                emptyList()
+            }
             buildReport(
                 source = ApkSource.INSTALLED_APP,
                 fallbackLabel = label,
@@ -109,11 +128,16 @@ class ApkInspectorService(private val context: Context) {
                 pkgInfo = pkgInfo,
                 apkSizeBytes = apkFile.length(),
                 splitCount = appInfo.splitSourceDirs?.size ?: 0,
-                zipScan = zipScan
+                zipScan = zipScan,
+                extractedBinaries = extracted
             )
         }
 
-    suspend fun inspectApkUri(uri: Uri): ApkInspectionReport =
+    suspend fun inspectApkUri(
+        uri: Uri,
+        workspace: BotFileWorkspace? = null,
+        threadId: String? = null
+    ): ApkInspectionReport =
         withContext(Dispatchers.IO) {
             val metadata = queryUriMetadata(uri)
             val fallbackName = metadata.displayName ?: "selected.apk"
@@ -166,6 +190,19 @@ class ApkInspectorService(private val context: Context) {
                     }.getOrNull()
                 }?.takeIf { it.isNotBlank() } ?: fallbackName.removeSuffix(".apk")
 
+                val resolvedPkg = pkgInfo?.packageName?.takeIf { it.isNotBlank() }
+                    ?: fallbackName.removeSuffix(".apk")
+                val extracted = if (workspace != null && !threadId.isNullOrBlank()) {
+                    extractBinariesFromZip(
+                        zipFile = tempFile,
+                        packageName = resolvedPkg,
+                        workspace = workspace,
+                        threadId = threadId
+                    )
+                } else {
+                    emptyList()
+                }
+
                 buildReport(
                     source = ApkSource.SAF_FILE,
                     fallbackLabel = resolvedLabel,
@@ -173,7 +210,8 @@ class ApkInspectorService(private val context: Context) {
                     pkgInfo = pkgInfo,
                     apkSizeBytes = copiedBytes,
                     splitCount = 0,
-                    zipScan = zipScan
+                    zipScan = zipScan,
+                    extractedBinaries = extracted
                 )
             } finally {
                 if (tempFile.exists()) {
@@ -308,7 +346,8 @@ class ApkInspectorService(private val context: Context) {
         pkgInfo: PackageInfo?,
         apkSizeBytes: Long,
         splitCount: Int,
-        zipScan: ZipScanResult
+        zipScan: ZipScanResult,
+        extractedBinaries: List<ExtractedApkBinary> = emptyList()
     ): ApkInspectionReport {
         val appInfo = pkgInfo?.applicationInfo
         val permissions = pkgInfo?.requestedPermissions?.toList()?.sorted().orEmpty()
@@ -344,7 +383,8 @@ class ApkInspectorService(private val context: Context) {
             signingCertSha256 = pkgInfo?.let { extractSigningCertSha256(it) },
             componentsSummary = componentsSummary,
             entryCount = zipScan.entryNames.size,
-            isTruncated = zipScan.truncated
+            isTruncated = zipScan.truncated,
+            extractedBinaries = extractedBinaries
         )
     }
 
@@ -447,8 +487,114 @@ class ApkInspectorService(private val context: Context) {
         private const val COPY_BUFFER_BYTES = 16 * 1024
         const val MAX_ZIP_ENTRIES = 15_000
         const val MAX_TEMP_APK_BYTES = 250L * 1024L * 1024L
+        const val MAX_EXTRACT_BYTES_PER_BINARY = 1024 * 1024 // 1 MB head slice per binary
+        const val MAX_EXTRACTED_BINARIES = 16
 
         private val DEX_REGEX = Regex("^classes\\d*\\.dex$")
+        private val ABI_PRIORITY = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+        fun extractBinariesFromZip(
+            zipFile: File,
+            packageName: String,
+            workspace: BotFileWorkspace,
+            threadId: String,
+            maxBytesPerFile: Int = MAX_EXTRACT_BYTES_PER_BINARY,
+            maxFiles: Int = MAX_EXTRACTED_BINARIES
+        ): List<ExtractedApkBinary> {
+            val safePkgDir = packageName
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9._-]"), "_")
+                .trim('_')
+                .ifBlank { "apk_target" }
+                .take(48)
+
+            val extracted = mutableListOf<ExtractedApkBinary>()
+            ZipFile(zipFile).use { zip ->
+                val candidates = mutableListOf<Pair<Int, String>>()
+                val entries = zip.entries()
+                var scanned = 0
+                while (entries.hasMoreElements() && scanned < MAX_ZIP_ENTRIES) {
+                    scanned++
+                    val name = entries.nextElement().name
+                    when {
+                        DEX_REGEX.matches(name) -> {
+                            val dexIdx = name.removePrefix("classes").removeSuffix(".dex").toIntOrNull() ?: 1
+                            candidates.add(dexIdx to name)
+                        }
+                        name.startsWith("lib/") && name.endsWith(".so") -> {
+                            val parts = name.split('/')
+                            val abi = parts.getOrNull(1).orEmpty()
+                            val abiRank = ABI_PRIORITY.indexOf(abi).let { if (it >= 0) it else ABI_PRIORITY.size }
+                            candidates.add((100 + abiRank) to name)
+                        }
+                        name == "AndroidManifest.xml" -> {
+                            candidates.add(500 to name)
+                        }
+                    }
+                }
+
+                val ordered = candidates
+                    .sortedWith(compareBy<Pair<Int, String>> { it.first }.thenBy { it.second })
+                    .map { it.second }
+                    .distinct()
+                    .take(maxFiles)
+
+                for (entryName in ordered) {
+                    val entry = zip.getEntry(entryName) ?: continue
+                    if (entry.isDirectory) continue
+                    val kind = when {
+                        DEX_REGEX.matches(entryName) -> BinaryArtifactKind.DEX
+                        entryName.endsWith(".so") -> BinaryArtifactKind.NATIVE_SO
+                        else -> BinaryArtifactKind.MANIFEST
+                    }
+
+                    val buffer = ByteArrayOutputStream()
+                    var totalRead = 0L
+                    var truncated = false
+                    zip.getInputStream(entry).use { input ->
+                        val chunk = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            val read = input.read(chunk)
+                            if (read <= 0) break
+                            totalRead += read
+                            val remaining = maxBytesPerFile - buffer.size()
+                            if (remaining > 0) {
+                                val toWrite = minOf(read, remaining)
+                                buffer.write(chunk, 0, toWrite)
+                                if (toWrite < read) truncated = true
+                            } else {
+                                truncated = true
+                                break
+                            }
+                        }
+                    }
+
+                    val totalSize = if (entry.size > 0L) maxOf(entry.size, totalRead) else totalRead
+                    val bytes = buffer.toByteArray()
+                    val workspacePath = "apk/$safePkgDir/$entryName"
+                    runCatching {
+                        workspace.writeFileBytes(
+                            threadId = threadId,
+                            relativePath = workspacePath,
+                            bytes = bytes,
+                            scope = FileScope.BOT
+                        )
+                    }.onSuccess { saved ->
+                        extracted.add(
+                            ExtractedApkBinary(
+                                archivePath = entryName,
+                                workspacePath = saved.relativePath,
+                                kind = kind,
+                                totalBytes = totalSize,
+                                extractedBytes = bytes.size.toLong(),
+                                isTruncated = truncated || totalSize > bytes.size.toLong()
+                            )
+                        )
+                    }
+                }
+            }
+            return extracted
+        }
 
         fun isZipMagicHeader(header: ByteArray): Boolean {
             if (header.size < 4) return false

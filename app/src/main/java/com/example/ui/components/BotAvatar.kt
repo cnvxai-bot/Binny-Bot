@@ -50,9 +50,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotAvatarStyle
+import kotlin.math.roundToInt
 import com.example.ui.theme.BotBlue
 import com.example.ui.theme.BotOrange
 import com.example.ui.theme.PrimaryCrimson
@@ -73,6 +77,8 @@ fun BotAvatar(
     accentHex: Long,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
+    style: BotAvatarStyle = BotAvatarStyle.PLUSH,
+    showAmbientGlow: Boolean = false,
     tiltInPicker: Boolean = false,
     showSelectionRing: Boolean = false,
     eyeStyleArch: Boolean = false,
@@ -86,6 +92,7 @@ fun BotAvatar(
     if (shape == BotAvatarShape.GROUP_CLUSTER) {
         GroupClusterAvatar(
             size = size,
+            style = style,
             animated = animated,
             isThinking = isThinking,
             externalReactionTrigger = externalReactionTrigger,
@@ -344,6 +351,15 @@ fun BotAvatar(
             -sin(phase + 0.4f) * (if (isThinking) 0.038f else 0.024f)
         } else 0f
 
+        // Optional ambient glow behind Plush heroes
+        if (style == BotAvatarStyle.PLUSH && showAmbientGlow) {
+            drawPlushAmbientGlow(
+                accentHex = accentHex,
+                center = Offset(cx, cy),
+                glowRadius = w * 0.92f
+            )
+        }
+
         // Thinking aura pulse ring
         if (animated && isThinking) {
             val r = (w * 0.44f) + auraPulse * (w * 0.16f)
@@ -404,37 +420,94 @@ fun BotAvatar(
                         )
                     }
 
-                    drawPath(path = path, color = fillColor)
-
-                    val eyeYOffset = when (shape) {
-                        BotAvatarShape.DROPLET, BotAvatarShape.TRIANGLE -> 0.08f
-                        BotAvatarShape.BELL, BotAvatarShape.GHOST -> 0.05f
-                        BotAvatarShape.CLOUD -> 0.04f
-                        else -> 0.0f
-                    } * bodyScaleBase
-
-                    val combinedEyeX = (idleEyeX + touchEyeX.value) * bodyScaleBase
-                    val combinedEyeY = eyeYOffset + (idleEyeY + touchEyeY.value) * bodyScaleBase
                     val useHappyArch = eyeStyleArch || isHappyReacting
 
-                    clipPath(path = path) {
-                        if (useHappyArch) {
-                            drawArchEyes(
-                                eyeWidthRatio = 0.24f * bodyScaleBase,
-                                eyeHeightRatio = 0.16f * bodyScaleBase * blinkAnim.value.coerceAtLeast(0.25f),
-                                eyeYOffsetRatio = combinedEyeY,
-                                eyeXOffsetRatio = combinedEyeX,
-                                eyeStrokeScale = bodyScaleBase
+                    if (style == BotAvatarStyle.PLUSH) {
+                        val coreDrawSize = w * bodyScaleBase
+                        val plushDrawSize = coreDrawSize * PlushAvatarCache.paddingRatio
+                        val plushImage = PlushAvatarCache.getOrCreatePlushBody(
+                            shape = shape,
+                            accentHex = accentHex,
+                            targetBodyPx = plushDrawSize
+                        )
+                        drawImage(
+                            image = plushImage,
+                            dstOffset = IntOffset(
+                                (cx - plushDrawSize / 2f).roundToInt(),
+                                (cy - plushDrawSize / 2f).roundToInt()
+                            ),
+                            dstSize = IntSize(
+                                plushDrawSize.roundToInt().coerceAtLeast(1),
+                                plushDrawSize.roundToInt().coerceAtLeast(1)
                             )
-                        } else {
-                            drawPillEyes(
-                                eyeWidthRatio = 0.12f * bodyScaleBase,
-                                eyeHeightRatio = 0.26f * bodyScaleBase,
-                                eyeYOffsetRatio = combinedEyeY,
-                                eyeXOffsetRatio = combinedEyeX,
-                                gapRatio = 0.11f * bodyScaleBase,
-                                eyeOpenness = blinkAnim.value
-                            )
+                        )
+
+                        val (plushEyeBaseX, plushEyeBaseY, plushEyeTilt) = when (shape) {
+                            BotAvatarShape.TRIANGLE, BotAvatarShape.DROPLET -> Triple(0.025f, -0.02f, -6f)
+                            BotAvatarShape.ROUNDED_SQUARE -> Triple(0.065f, -0.13f, -8f)
+                            BotAvatarShape.BELL, BotAvatarShape.GHOST -> Triple(0.045f, -0.07f, -8f)
+                            BotAvatarShape.STAR, BotAvatarShape.FLOWER -> Triple(0.04f, -0.09f, -8f)
+                            else -> Triple(0.088f, -0.145f, -12f)
+                        }
+                        val combinedPlushEyeX = (plushEyeBaseX + idleEyeX + touchEyeX.value) * bodyScaleBase
+                        val combinedPlushEyeY = (plushEyeBaseY + idleEyeY + touchEyeY.value) * bodyScaleBase
+
+                        clipPath(path = path) {
+                            if (useHappyArch && isHappyReacting) {
+                                drawPlushArchEyes(
+                                    eyeWidthRatio = 0.21f * bodyScaleBase,
+                                    eyeHeightRatio = 0.145f * bodyScaleBase * blinkAnim.value.coerceAtLeast(0.28f),
+                                    eyeYOffsetRatio = combinedPlushEyeY,
+                                    eyeXOffsetRatio = combinedPlushEyeX,
+                                    eyeStrokeScale = bodyScaleBase,
+                                    tiltDegrees = plushEyeTilt,
+                                    accentHex = accentHex
+                                )
+                            } else {
+                                drawPlushCreamEyes(
+                                    eyeWidthRatio = 0.088f * bodyScaleBase,
+                                    eyeHeightRatio = 0.205f * bodyScaleBase,
+                                    eyeYOffsetRatio = combinedPlushEyeY,
+                                    eyeXOffsetRatio = combinedPlushEyeX,
+                                    gapRatio = 0.092f * bodyScaleBase,
+                                    eyeOpenness = blinkAnim.value,
+                                    tiltDegrees = plushEyeTilt,
+                                    accentHex = accentHex
+                                )
+                            }
+                        }
+                    } else {
+                        drawPath(path = path, color = fillColor)
+
+                        val eyeYOffset = when (shape) {
+                            BotAvatarShape.DROPLET, BotAvatarShape.TRIANGLE -> 0.08f
+                            BotAvatarShape.BELL, BotAvatarShape.GHOST -> 0.05f
+                            BotAvatarShape.CLOUD -> 0.04f
+                            else -> 0.0f
+                        } * bodyScaleBase
+
+                        val combinedEyeX = (idleEyeX + touchEyeX.value) * bodyScaleBase
+                        val combinedEyeY = eyeYOffset + (idleEyeY + touchEyeY.value) * bodyScaleBase
+
+                        clipPath(path = path) {
+                            if (useHappyArch) {
+                                drawArchEyes(
+                                    eyeWidthRatio = 0.24f * bodyScaleBase,
+                                    eyeHeightRatio = 0.16f * bodyScaleBase * blinkAnim.value.coerceAtLeast(0.25f),
+                                    eyeYOffsetRatio = combinedEyeY,
+                                    eyeXOffsetRatio = combinedEyeX,
+                                    eyeStrokeScale = bodyScaleBase
+                                )
+                            } else {
+                                drawPillEyes(
+                                    eyeWidthRatio = 0.12f * bodyScaleBase,
+                                    eyeHeightRatio = 0.26f * bodyScaleBase,
+                                    eyeYOffsetRatio = combinedEyeY,
+                                    eyeXOffsetRatio = combinedEyeX,
+                                    gapRatio = 0.11f * bodyScaleBase,
+                                    eyeOpenness = blinkAnim.value
+                                )
+                            }
                         }
                     }
                 }
@@ -711,6 +784,7 @@ internal fun DrawScope.drawArchEyes(
 @Composable
 private fun GroupClusterAvatar(
     size: Dp,
+    style: BotAvatarStyle,
     animated: Boolean,
     isThinking: Boolean,
     externalReactionTrigger: Int,
@@ -726,6 +800,7 @@ private fun GroupClusterAvatar(
             shape = BotAvatarShape.CIRCLE,
             accentHex = 0xFFFF3B4E,
             size = primarySize,
+            style = style,
             animated = animated,
             isThinking = isThinking,
             externalReactionTrigger = externalReactionTrigger
@@ -747,6 +822,7 @@ private fun GroupClusterAvatar(
                     shape = BotAvatarShape.ROUNDED_SQUARE,
                     accentHex = 0xFFFF7A1A,
                     size = miniSize,
+                    style = style,
                     animated = animated,
                     isThinking = isThinking,
                     externalReactionTrigger = externalReactionTrigger
@@ -776,13 +852,15 @@ fun HeaderAvatarStack(
     isGroup: Boolean,
     shape: BotAvatarShape,
     accentHex: Long,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    style: BotAvatarStyle = BotAvatarStyle.PLUSH
 ) {
     if (!isGroup) {
         BotAvatar(
             shape = shape,
             accentHex = accentHex,
             size = 22.dp,
+            style = style,
             animated = true,
             modifier = modifier
         )

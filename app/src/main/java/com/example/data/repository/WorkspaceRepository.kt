@@ -103,7 +103,8 @@ class WorkspaceRepository(
         roleLabel: String,
         avatarShape: BotAvatarShape,
         accentHex: Long,
-        instruction: String
+        instruction: String,
+        avatarStyle: com.example.domain.model.BotAvatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH
     ) {
         dao.updateThreadProfile(
             threadId = threadId,
@@ -113,10 +114,22 @@ class WorkspaceRepository(
             accentHex = accentHex,
             instruction = instruction.trim()
         )
+        prefsRepo.setBotAvatarStyle(threadId, avatarStyle)
     }
 
     suspend fun setBotNotificationsEnabled(threadId: String, enabled: Boolean) {
         prefsRepo.setBotNotificationsEnabled(threadId, enabled)
+    }
+
+    suspend fun moveBotToSection(threadId: String, sectionName: String?) {
+        val cleaned = sectionName?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned != null &&
+            cleaned != com.example.domain.model.WorkspaceSections.UNASSIGNED &&
+            cleaned !in com.example.domain.model.WorkspaceSections.BUILT_IN
+        ) {
+            prefsRepo.addCustomSection(cleaned)
+        }
+        prefsRepo.setBotSectionAssignment(threadId, cleaned)
     }
 
     suspend fun addCustomSection(name: String) = prefsRepo.addCustomSection(name)
@@ -220,7 +233,9 @@ class WorkspaceRepository(
         avatarShape: BotAvatarShape,
         accentHex: Long,
         systemInstruction: String,
-        initialMessage: String? = null
+        initialMessage: String? = null,
+        avatarStyle: com.example.domain.model.BotAvatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH,
+        sectionName: String? = null
     ): BotThread {
         val id = title.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
@@ -229,6 +244,7 @@ class WorkspaceRepository(
 
         val currentCount = dao.getThreadCount()
         val preview = initialMessage?.replace('\n', ' ')?.take(48) ?: "No messages yet"
+        val cleanedSection = sectionName?.trim()?.takeIf { it.isNotEmpty() }
         val bot = BotThread(
             id = id,
             title = title.trim(),
@@ -240,9 +256,15 @@ class WorkspaceRepository(
             systemInstruction = systemInstruction.trim(),
             timestampLabel = formatCurrentTime(),
             lastPreview = preview,
-            sortOrder = currentCount + 1
+            sortOrder = currentCount + 1,
+            avatarStyle = avatarStyle,
+            assignedSection = cleanedSection
         )
         dao.upsertThread(bot.toEntity())
+        prefsRepo.setBotAvatarStyle(bot.id, avatarStyle)
+        if (cleanedSection != null) {
+            moveBotToSection(bot.id, cleanedSection)
+        }
         if (!initialMessage.isNullOrBlank()) {
             dao.insertMessage(
                 ChatMessage(
@@ -283,49 +305,33 @@ class WorkspaceRepository(
         dao.insertMessage(userMsg.toEntity())
         dao.updateThreadPreview(thread.id, userText.take(48), formatCurrentTime())
 
-        val executor = AgentToolExecutor(
-            dao = dao,
-            fileWorkspace = fileWorkspace,
-            shellRunner = shellRunner,
-            webBrowser = webBrowser,
-            onSpawnBot = { name, role, instruction, initialMsg, shape, accent ->
-                createSpecialistBot(
-                    title = name,
-                    roleLabel = role,
-                    avatarShape = shape,
-                    accentHex = accent,
-                    systemInstruction = instruction,
-                    initialMessage = initialMsg
-                )
-            },
-            onRunHelper = { helperName, helperInstruction, task ->
-                runEphemeralHelper(
-                    helperName = helperName,
-                    helperInstruction = helperInstruction,
-                    task = task,
-                    modelTier = modelTier,
-                    activeOpenAiEndpoint = activeOpenAiEndpoint
-                )
-            }
+        val executor = buildToolExecutor(
+            parentThread = thread,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint
         )
 
         var currentPrompt = userText
         var currentBitmap: Bitmap? = attachedBitmap
         var finalReply = ""
 
+        val currentPrefs = prefsRepo.preferences.first()
         for (step in 0 until MAX_TOOL_STEPS) {
             val memories = dao.getMemoriesSnapshot(thread.id).map { it.toDomain() }
             val workspaceListing = withContext(Dispatchers.IO) {
                 fileWorkspace.buildCompactListing(thread.id)
             }
-            val existingBots = threads.first()
+            val existingBots = threads.first().map { b ->
+                b.copy(assignedSection = currentPrefs.botSectionAssignments[b.id])
+            }
             val augmentedSystem = AgentToolProtocol.buildAugmentedSystemInstruction(
                 baseInstruction = thread.systemInstruction,
                 botTitle = thread.title,
                 memories = memories,
                 workspaceListing = workspaceListing,
                 existingBots = existingBots,
-                allowSpawningAndHelpers = true
+                allowSpawningAndHelpers = true,
+                customSections = currentPrefs.customSections
             )
 
             val rawReply = invokeModelStream(
@@ -441,6 +447,203 @@ class WorkspaceRepository(
         )
     }
 
+    private fun buildToolExecutor(
+        parentThread: BotThread,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): AgentToolExecutor = AgentToolExecutor(
+        dao = dao,
+        fileWorkspace = fileWorkspace,
+        shellRunner = shellRunner,
+        webBrowser = webBrowser,
+        onSpawnBot = { name, role, instruction, initialMsg, shape, accent, section ->
+            createSpecialistBot(
+                title = name,
+                roleLabel = role,
+                avatarShape = shape,
+                accentHex = accent,
+                systemInstruction = instruction,
+                initialMessage = initialMsg,
+                sectionName = section
+            )
+        },
+        onDelegateToBot = { botQuery, task, sharedFile ->
+            delegateToExistingBot(
+                parentThreadTitle = parentThread.title,
+                parentThreadId = parentThread.id,
+                targetBotQuery = botQuery,
+                task = task,
+                sharedFile = sharedFile,
+                modelTier = modelTier,
+                activeOpenAiEndpoint = activeOpenAiEndpoint
+            )
+        },
+        onRunHelper = { helperName, helperInstruction, task ->
+            runEphemeralHelper(
+                helperName = helperName,
+                helperInstruction = helperInstruction,
+                task = task,
+                modelTier = modelTier,
+                activeOpenAiEndpoint = activeOpenAiEndpoint
+            )
+        }
+    )
+
+    suspend fun delegateTaskToBot(
+        targetThreadId: String,
+        task: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): Pair<BotThread, String> = delegateToExistingBot(
+        parentThreadTitle = "Crew Manager",
+        parentThreadId = null,
+        targetBotQuery = targetThreadId,
+        task = task,
+        sharedFile = null,
+        modelTier = modelTier,
+        activeOpenAiEndpoint = activeOpenAiEndpoint
+    )
+
+    private suspend fun delegateToExistingBot(
+        parentThreadTitle: String,
+        parentThreadId: String?,
+        targetBotQuery: String,
+        task: String,
+        sharedFile: String?,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): Pair<BotThread, String> {
+        val candidates = threads.first().filter { it.id != parentThreadId }
+        val normalized = targetBotQuery.trim().lowercase(Locale.ROOT)
+        val target = candidates.find { it.id.equals(targetBotQuery.trim(), ignoreCase = true) }
+            ?: candidates.find { it.title.equals(targetBotQuery.trim(), ignoreCase = true) }
+            ?: candidates.find {
+                it.title.lowercase(Locale.ROOT).contains(normalized) ||
+                    it.roleLabel.lowercase(Locale.ROOT).contains(normalized)
+            }
+            ?: throw IllegalArgumentException(
+                "No matching specialist bot for '$targetBotQuery'. Available: ${candidates.joinToString { it.title }}"
+            )
+
+        val handoffPrompt = buildString {
+            appendLine("[Team Handoff from $parentThreadTitle]")
+            appendLine(task)
+            if (!sharedFile.isNullOrBlank()) {
+                appendLine()
+                appendLine("Shared context file: /shared/${sharedFile.trimStart('/')}")
+            }
+        }.trim()
+
+        dao.insertMessage(
+            ChatMessage(
+                threadId = target.id,
+                senderType = MessageSenderType.STATUS_CARD,
+                senderName = "Team Handoff · $parentThreadTitle",
+                accentHex = target.accentHex,
+                content = handoffPrompt,
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+
+        val targetHistory = dao.getMessagesSnapshot(target.id).map { it.toDomain() }
+            .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
+            .takeLast(10)
+            .toMutableList()
+        val scopedExecutor = buildToolExecutor(
+            parentThread = target,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint
+        )
+
+        var stepPrompt = handoffPrompt
+        var finalSpecialistReply = ""
+        val maxDelegatedSteps = 3
+
+        for (step in 0 until maxDelegatedSteps) {
+            val targetMemories = dao.getMemoriesSnapshot(target.id).map { it.toDomain() }
+            val targetFiles = withContext(Dispatchers.IO) {
+                fileWorkspace.buildCompactListing(target.id)
+            }
+            val augmentedSystem = AgentToolProtocol.buildAugmentedSystemInstruction(
+                baseInstruction = target.systemInstruction,
+                botTitle = target.title,
+                memories = targetMemories,
+                workspaceListing = targetFiles,
+                existingBots = emptyList(),
+                allowSpawningAndHelpers = false
+            )
+            val raw = invokeModelStream(
+                systemInstruction = augmentedSystem,
+                history = targetHistory,
+                userPrompt = stepPrompt,
+                attachedBitmap = null,
+                modelTier = modelTier,
+                activeOpenAiEndpoint = activeOpenAiEndpoint,
+                onPartialText = {}
+            )
+            val toolCall = AgentToolProtocol.extractToolCall(raw)
+            if (toolCall == null) {
+                finalSpecialistReply = AgentToolProtocol.stripToolCallTags(raw).ifBlank { raw }
+                break
+            }
+            val toolRes = scopedExecutor.execute(
+                threadId = target.id,
+                request = toolCall,
+                allowSpawningAndHelpers = false
+            )
+            dao.insertToolLog(
+                ToolExecutionLog(
+                    threadId = target.id,
+                    toolName = toolRes.tool,
+                    summary = toolRes.summary,
+                    outputPreview = toolRes.output.take(400),
+                    isSuccess = toolRes.isSuccess,
+                    durationMs = toolRes.durationMs
+                ).toEntity()
+            )
+            targetHistory.add(
+                ChatMessage(
+                    threadId = target.id,
+                    senderType = MessageSenderType.USER,
+                    senderName = parentThreadTitle,
+                    accentHex = target.accentHex,
+                    content = stepPrompt
+                )
+            )
+            targetHistory.add(
+                ChatMessage(
+                    threadId = target.id,
+                    senderType = MessageSenderType.BOT,
+                    senderName = target.title,
+                    accentHex = target.accentHex,
+                    content = raw
+                )
+            )
+            stepPrompt = AgentToolProtocol.formatToolResultForModel(toolRes)
+            if (step == maxDelegatedSteps - 1) {
+                finalSpecialistReply = toolRes.output.take(2000)
+            }
+        }
+
+        val replyText = finalSpecialistReply.ifBlank { "(No output produced by ${target.title})" }
+        dao.insertMessage(
+            ChatMessage(
+                threadId = target.id,
+                senderType = MessageSenderType.BOT,
+                senderName = target.title,
+                accentHex = target.accentHex,
+                content = replyText,
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        dao.updateThreadPreview(
+            target.id,
+            replyText.replace('\n', ' ').take(48),
+            formatCurrentTime()
+        )
+        return target to replyText
+    }
+
     private suspend fun runEphemeralHelper(
         helperName: String,
         helperInstruction: String,
@@ -502,6 +705,7 @@ class WorkspaceRepository(
             "search_files" -> "Search Files"
             "save_memory" -> "Memory Saved"
             "delete_memory" -> "Memory Removed"
+            "delegate_to_bot" -> "Delegated · ${helperName ?: "Bot"}"
             "spawn_bot" -> "Bot Spawned"
             "run_helper" -> "Helper · ${helperName ?: "sub-agent"}"
             else -> tool

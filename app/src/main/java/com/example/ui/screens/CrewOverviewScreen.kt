@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,28 +12,38 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,7 +52,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
+import com.example.domain.model.WorkspaceSections
+import com.example.domain.model.resolveBotSection
 import com.example.ui.components.BotAvatar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,10 +64,28 @@ fun CrewOverviewScreen(
     threads: List<BotThread>,
     activeThreadId: String?,
     activeEngineLabel: String,
+    customSections: Set<String> = emptySet(),
     onSelectThread: (String) -> Unit,
+    onMoveBotToSection: (String, String) -> Unit = { _, _ -> },
+    onDelegateTask: (String, String) -> Unit = { _, _ -> },
     onOpenCreateBot: () -> Unit,
     onBack: () -> Unit
 ) {
+    var selectedSectionFilter by remember { mutableStateOf<String?>(null) }
+    var moveTargetBot by remember { mutableStateOf<BotThread?>(null) }
+    var delegateTargetBot by remember { mutableStateOf<BotThread?>(null) }
+
+    val availableSections = remember(customSections) {
+        WorkspaceSections.BUILT_IN + customSections.sorted() + WorkspaceSections.UNASSIGNED
+    }
+    val visibleThreads = remember(threads, selectedSectionFilter, customSections) {
+        if (selectedSectionFilter == null) {
+            threads
+        } else {
+            threads.filter { resolveBotSection(it, customSections) == selectedSectionFilter }
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
@@ -115,8 +147,35 @@ fun CrewOverviewScreen(
                 modifier = Modifier
                     .widthIn(max = 960.dp)
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = 8.dp)
             )
+
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedSectionFilter == null,
+                    onClick = { selectedSectionFilter = null },
+                    label = { Text("All (${threads.size})") },
+                    modifier = Modifier.testTag("crew_filter_all")
+                )
+                availableSections.forEach { sectionName ->
+                    val count = threads.count { resolveBotSection(it, customSections) == sectionName }
+                    FilterChip(
+                        selected = selectedSectionFilter == sectionName,
+                        onClick = {
+                            selectedSectionFilter = if (selectedSectionFilter == sectionName) null else sectionName
+                        },
+                        label = { Text("$sectionName ($count)") },
+                        modifier = Modifier.testTag("crew_filter_${sectionName.lowercase().replace(' ', '_')}")
+                    )
+                }
+            }
 
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 260.dp),
@@ -127,8 +186,9 @@ fun CrewOverviewScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(threads, key = { it.id }) { thread ->
+                items(visibleThreads, key = { it.id }) { thread ->
                     val isSelected = thread.id == activeThreadId
+                    val resolvedSection = resolveBotSection(thread, customSections)
                     Surface(
                         onClick = { onSelectThread(thread.id) },
                         shape = RoundedCornerShape(16.dp),
@@ -159,7 +219,8 @@ fun CrewOverviewScreen(
                                     shape = thread.avatarShape,
                                     accentHex = thread.accentHex,
                                     size = 48.dp,
-                                    tiltInPicker = true,
+                                    style = thread.avatarStyle,
+                                    tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
                                     animated = true,
                                     isThinking = isSelected
                                 )
@@ -181,6 +242,21 @@ fun CrewOverviewScreen(
                                 }
                             }
 
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Text(
+                                    text = resolvedSection,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+
                             Text(
                                 text = thread.systemInstruction,
                                 style = MaterialTheme.typography.bodySmall,
@@ -193,14 +269,34 @@ fun CrewOverviewScreen(
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = thread.timestampLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                OutlinedButton(
+                                    onClick = { moveTargetBot = thread },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("crew_move_button_${thread.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DriveFileMove,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp).padding(end = 4.dp)
+                                    )
+                                    Text("Move", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = { delegateTargetBot = thread },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("crew_delegate_button_${thread.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Hub,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp).padding(end = 4.dp)
+                                    )
+                                    Text("Delegate", style = MaterialTheme.typography.labelMedium)
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
                                 if (isSelected) {
                                     Button(
                                         onClick = { onSelectThread(thread.id) },
@@ -208,21 +304,21 @@ fun CrewOverviewScreen(
                                             containerColor = MaterialTheme.colorScheme.primary,
                                             contentColor = MaterialTheme.colorScheme.onPrimary
                                         ),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Text("Active", style = MaterialTheme.typography.labelMedium)
                                     }
                                 } else {
                                     FilledTonalButton(
                                         onClick = { onSelectThread(thread.id) },
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.AutoAwesome,
                                             contentDescription = null,
-                                            modifier = Modifier.padding(end = 6.dp)
+                                            modifier = Modifier.size(16.dp).padding(end = 4.dp)
                                         )
-                                        Text("Open Chat", style = MaterialTheme.typography.labelMedium)
+                                        Text("Open", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
@@ -231,5 +327,27 @@ fun CrewOverviewScreen(
                 }
             }
         }
+    }
+
+    moveTargetBot?.let { bot ->
+        MoveBotSectionDialog(
+            botTitle = bot.title,
+            currentSection = resolveBotSection(bot, customSections),
+            customSections = customSections,
+            onSelectSection = { targetSection ->
+                onMoveBotToSection(bot.id, targetSection)
+            },
+            onDismiss = { moveTargetBot = null }
+        )
+    }
+
+    delegateTargetBot?.let { bot ->
+        DelegateTaskDialog(
+            targetBot = bot,
+            onDelegate = { task ->
+                onDelegateTask(bot.id, task)
+            },
+            onDismiss = { delegateTargetBot = null }
+        )
     }
 }

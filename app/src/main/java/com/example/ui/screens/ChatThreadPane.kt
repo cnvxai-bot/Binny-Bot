@@ -30,16 +30,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -57,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,8 +91,10 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.apk.ApkInspectorService
 import com.example.domain.model.ApkInspectionReport
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.ExtractedApkBinary
 import com.example.domain.model.MessageSenderType
 import com.example.ui.components.BotAvatar
 import com.example.ui.theme.LocalWorkspaceColors
@@ -118,6 +125,7 @@ fun ChatThreadPane(
     onOpenAttachmentSheet: () -> Unit,
     onClearAttachment: () -> Unit,
     onClearAttachedApk: () -> Unit,
+    onOpenExtractedBinary: (ExtractedApkBinary) -> Unit = {},
     onRunTriage: () -> Unit,
     onClearThread: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -158,7 +166,7 @@ fun ChatThreadPane(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Sidebar Toggle Circle + Inline Tilted Avatar + Title + "Hauptchat · 1" Pill
+            // Left: Sidebar Toggle Circle + Inline Tilted Avatar + Title + "Main chat · 1" Pill
             IconButton(
                 onClick = {
                     if (isSplitLayout) {
@@ -204,7 +212,8 @@ fun ChatThreadPane(
                         shape = activeThread.avatarShape,
                         accentHex = activeThread.accentHex,
                         size = 26.dp,
-                        tiltInPicker = true,
+                        style = activeThread.avatarStyle,
+                        tiltInPicker = activeThread.avatarStyle == BotAvatarStyle.FLAT,
                         animated = true,
                         isThinking = isBotThinking,
                         externalReactionTrigger = headerBounceCount
@@ -481,46 +490,92 @@ fun ChatThreadPane(
                         .fillMaxWidth()
                         .testTag("attached_apk_chip")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Android,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "${attachedApk.displayName} (${attachedApk.packageName})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = attachedApk.toShortSummary(formattedSize),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = onClearAttachedApk,
-                            modifier = Modifier.testTag("attached_apk_remove_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.cd_remove_attached_apk),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Outlined.Android,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${attachedApk.displayName} (${attachedApk.packageName})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = attachedApk.toShortSummary(formattedSize),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = onClearAttachedApk,
+                                modifier = Modifier.testTag("attached_apk_remove_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cd_remove_attached_apk),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (attachedApk.extractedBinaries.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(end = 6.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                attachedApk.extractedBinaries.take(6).forEach { bin ->
+                                    val shortName = bin.archivePath.substringAfterLast('/')
+                                    Surface(
+                                        onClick = { onOpenExtractedBinary(bin) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("attached_apk_binary_${shortName.lowercase()}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DataObject,
+                                                contentDescription = "Open $shortName in Hex Editor",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "$shortName (Hex)",
+                                                style = MonoCodeStyle.copy(fontSize = 10.sp),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -882,6 +937,7 @@ private fun ToolExecutionCard(
         "browser" in label || "browse" in label -> Icons.Outlined.Language
         "memory" in label -> Icons.Outlined.Memory
         "spawn" in label -> Icons.Outlined.SmartToy
+        "delegat" in label -> Icons.Outlined.Hub
         "helper" in label -> Icons.Outlined.Psychology
         "list" in label || "search" in label -> Icons.Outlined.Folder
         else -> Icons.Outlined.Description
@@ -1050,8 +1106,10 @@ private fun EmptyThreadState(
             BotAvatar(
                 shape = thread.avatarShape,
                 accentHex = thread.accentHex,
-                size = 86.dp,
-                tiltInPicker = true,
+                size = 96.dp,
+                style = thread.avatarStyle,
+                showAmbientGlow = thread.avatarStyle == BotAvatarStyle.PLUSH,
+                tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
                 animated = true,
                 interactive = true,
                 isThinking = isThinking,

@@ -1,5 +1,10 @@
 package com.example.domain.model
 
+enum class BotAvatarStyle {
+    PLUSH,
+    FLAT
+}
+
 enum class BotAvatarShape {
     CIRCLE,
     ROUNDED_SQUARE,
@@ -23,13 +28,13 @@ val SELECTABLE_BOT_SHAPES: List<BotAvatarShape> = listOf(
     BotAvatarShape.BEAN,
     BotAvatarShape.ROUNDED_SQUARE,
     BotAvatarShape.CAPSULE,
-    BotAvatarShape.CLOUD,
+    BotAvatarShape.TRIANGLE,
     // Row 2 (5)
+    BotAvatarShape.CLOUD,
     BotAvatarShape.GHOST,
     BotAvatarShape.FLOWER,
     BotAvatarShape.BELL,
     BotAvatarShape.DROPLET,
-    BotAvatarShape.TRIANGLE,
     // Row 3 (3 centered)
     BotAvatarShape.BLOB,
     BotAvatarShape.STAR,
@@ -41,12 +46,12 @@ val BOT_COLOR_PALETTE: List<Long> = listOf(
     0xFFFFFFFF, // White
     0xFFA87654, // Warm Brown
     0xFF9E5A38, // Rust Brown
-    0xFFFF3B30, // Red
+    0xFFFF3E30, // Coral Red
     0xFFFF881A, // Orange
     0xFFFFC800, // Yellow
     // Row 2 (6)
-    0xFF00A86B, // Emerald Green
-    0xFF00B4D8, // Teal Cyan
+    0xFF1CC8A4, // Turquoise Teal
+    0xFF00B4D8, // Cyan
     0xFF2B6CFF, // Blue
     0xFF7C4DFF, // Violet
     0xFFFF3B8E, // Hot Pink
@@ -92,6 +97,19 @@ enum class MessageSenderType {
     TOOL_CARD
 }
 
+object WorkspaceSections {
+    const val REVERSE_ENGINEERING = "Reverse Engineering"
+    const val FEATURE_RECONSTRUCTION = "Feature Reconstruction"
+    const val CLEAN_ROOM = "Clean-room"
+    const val UNASSIGNED = "Unassigned"
+
+    val BUILT_IN = listOf(
+        REVERSE_ENGINEERING,
+        FEATURE_RECONSTRUCTION,
+        CLEAN_ROOM
+    )
+}
+
 data class BotThread(
     val id: String,
     val title: String,
@@ -103,8 +121,50 @@ data class BotThread(
     val systemInstruction: String,
     val timestampLabel: String,
     val lastPreview: String,
-    val sortOrder: Int
+    val sortOrder: Int,
+    val avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
+    val assignedSection: String? = null
 )
+
+fun resolveBotSection(
+    thread: BotThread,
+    validCustomSections: Set<String> = emptySet()
+): String {
+    val explicit = thread.assignedSection?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicit != null) {
+        val isKnown = explicit == WorkspaceSections.UNASSIGNED ||
+            explicit in WorkspaceSections.BUILT_IN ||
+            explicit in validCustomSections
+        if (isKnown) return explicit
+    }
+
+    val haystack = "${thread.id} ${thread.title} ${thread.roleLabel}".lowercase()
+    return when {
+        thread.id in setOf("reverse-engineering", "smali", "grok-bot") ||
+            haystack.contains("reverse") ||
+            haystack.contains("smali") ||
+            haystack.contains("bytecode") ||
+            haystack.contains("gitreverse") ||
+            haystack.contains("apk") ||
+            haystack.contains("elf") ||
+            haystack.contains("hex") -> WorkspaceSections.REVERSE_ENGINEERING
+
+        thread.id in setOf("code-to-prompt", "chief") ||
+            haystack.contains("feature") ||
+            haystack.contains("prompt") ||
+            haystack.contains("compiler") ||
+            haystack.contains("coding") ||
+            haystack.contains("reconstruct") -> WorkspaceSections.FEATURE_RECONSTRUCTION
+
+        thread.id in setOf("pr-reviewer", "testbot") ||
+            haystack.contains("clean") ||
+            haystack.contains("review") ||
+            haystack.contains("test") ||
+            haystack.contains("audit") -> WorkspaceSections.CLEAN_ROOM
+
+        else -> WorkspaceSections.UNASSIGNED
+    }
+}
 
 data class ChatMessage(
     val id: Long = 0L,

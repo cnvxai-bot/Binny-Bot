@@ -18,6 +18,7 @@ import com.example.data.network.EndpointProbeService
 import com.example.data.repository.WorkspaceRepository
 import com.example.domain.model.ApkInspectionReport
 import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
 import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
@@ -209,6 +210,7 @@ data class WorkspaceUiState(
     val mutedBotIds: Set<String> = emptySet(),
     val customSections: Set<String> = emptySet(),
     val expandedSections: Set<String> = emptySet(),
+    val botSectionAssignments: Map<String, String> = emptyMap(),
     val endpointForm: EndpointFormState = EndpointFormState(),
     val activityFeed: List<WorkspaceActivityEvent> = emptyList()
 )
@@ -321,18 +323,30 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         apkUiFlow,
         agentExtrasFlow
     ) { core, interactive, apkUi, extras ->
+        val styledThreads = core.threads.map { thread ->
+            val style = if (thread.id in core.prefs.flatBotIds) {
+                BotAvatarStyle.FLAT
+            } else {
+                BotAvatarStyle.PLUSH
+            }
+            val assignedSection = core.prefs.botSectionAssignments[thread.id]
+            thread.copy(
+                avatarStyle = style,
+                assignedSection = assignedSection
+            )
+        }
         val q = interactive.query.trim().lowercase()
         val filtered = if (q.isEmpty()) {
-            core.threads
+            styledThreads
         } else {
-            core.threads.filter {
+            styledThreads.filter {
                 it.title.lowercase().contains(q) ||
                     it.roleLabel.lowercase().contains(q) ||
                     it.lastPreview.lowercase().contains(q)
             }
         }
-        val active = core.threads.find { it.id == core.prefs.activeThreadId }
-            ?: core.threads.firstOrNull()
+        val active = styledThreads.find { it.id == core.prefs.activeThreadId }
+            ?: styledThreads.firstOrNull()
 
         val activeOpenAi = core.prefs.activeOpenAiEndpointId?.let { id ->
             core.endpoints.find { it.id == id && it.type == EndpointType.OPENAI_COMPATIBLE }
@@ -350,7 +364,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
         WorkspaceUiState(
             isInitialized = core.seeded,
-            threads = core.threads,
+            threads = styledThreads,
             filteredThreads = filtered,
             activeThread = active,
             messages = core.messages,
@@ -378,6 +392,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             mutedBotIds = core.prefs.mutedBotIds,
             customSections = core.prefs.customSections,
             expandedSections = core.prefs.expandedSections,
+            botSectionAssignments = core.prefs.botSectionAssignments,
             endpointForm = extras.endpointForm,
             activityFeed = extras.activity
         )
@@ -465,17 +480,28 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun attachApkFromUri(uri: Uri) {
         if (isInspectingApkFlow.value) return
+        val threadId = uiState.value.activeThread?.id
         viewModelScope.launch {
             isInspectingApkFlow.value = true
             try {
-                val report = apkInspector.inspectApkUri(uri)
+                val report = apkInspector.inspectApkUri(
+                    uri = uri,
+                    workspace = repository.fileWorkspace,
+                    threadId = threadId
+                )
                 attachedApkFlow.value = report
+                refreshWorkspaceFiles(FileScope.BOT)
                 val sizeLabel = ApkInspectorService.formatByteSize(report.apkSizeBytes)
+                val extractedLabel = if (report.extractedBinaries.isNotEmpty()) {
+                    ", ${report.extractedBinaries.size} extracted to workspace"
+                } else ""
                 recordActivity(
                     "APK Attached",
-                    "${report.displayName} (${report.packageName}, $sizeLabel, ${report.dexCount} DEX)"
+                    "${report.displayName} (${report.packageName}, $sizeLabel, ${report.dexCount} DEX$extractedLabel)"
                 )
-                _toastEvents.tryEmit("Attached ${report.displayName} ($sizeLabel)")
+                _toastEvents.tryEmit(
+                    "Attached ${report.displayName} ($sizeLabel${if (report.extractedBinaries.isNotEmpty()) " · ${report.extractedBinaries.size} binaries extracted" else ""})"
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -509,17 +535,28 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun attachInstalledApp(packageName: String) {
         if (isInspectingApkFlow.value) return
+        val threadId = uiState.value.activeThread?.id
         viewModelScope.launch {
             isInspectingApkFlow.value = true
             try {
-                val report = apkInspector.inspectInstalledApp(packageName)
+                val report = apkInspector.inspectInstalledApp(
+                    packageName = packageName,
+                    workspace = repository.fileWorkspace,
+                    threadId = threadId
+                )
                 attachedApkFlow.value = report
+                refreshWorkspaceFiles(FileScope.BOT)
                 val sizeLabel = ApkInspectorService.formatByteSize(report.apkSizeBytes)
+                val extractedLabel = if (report.extractedBinaries.isNotEmpty()) {
+                    ", ${report.extractedBinaries.size} extracted to workspace"
+                } else ""
                 recordActivity(
                     "Installed App Attached",
-                    "${report.displayName} (${report.packageName}, $sizeLabel, ${report.dexCount} DEX)"
+                    "${report.displayName} (${report.packageName}, $sizeLabel, ${report.dexCount} DEX$extractedLabel)"
                 )
-                _toastEvents.tryEmit("Attached ${report.displayName} ($sizeLabel)")
+                _toastEvents.tryEmit(
+                    "Attached ${report.displayName} ($sizeLabel${if (report.extractedBinaries.isNotEmpty()) " · ${report.extractedBinaries.size} binaries extracted" else ""})"
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -671,7 +708,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         roleLabel: String,
         avatarShape: BotAvatarShape,
         accentHex: Long,
-        instruction: String
+        instruction: String,
+        avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH
     ) {
         if (title.isBlank()) {
             _toastEvents.tryEmit("Bot name is required")
@@ -686,7 +724,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 accentHex = accentHex,
                 instruction = instruction.ifBlank {
                     "You are $title, a specialized reverse engineering assistant in BinnyLab."
-                }
+                },
+                avatarStyle = avatarStyle
             )
             _toastEvents.tryEmit("Saved ${title.trim()}")
             recordActivity("Bot Updated", "Updated profile for ${title.trim()}")
@@ -697,27 +736,77 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.setBotNotificationsEnabled(threadId, enabled)
             _toastEvents.tryEmit(
-                if (enabled) "Benachrichtigungen aktiviert" else "Benachrichtigungen stummgeschaltet"
+                if (enabled) "Notifications enabled" else "Notifications muted"
             )
+        }
+    }
+
+    fun moveBotToSection(threadId: String, sectionName: String?) {
+        val targetLabel = sectionName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: com.example.domain.model.WorkspaceSections.UNASSIGNED
+        viewModelScope.launch {
+            repository.moveBotToSection(threadId, targetLabel)
+            val botName = uiState.value.threads.find { it.id == threadId }?.title ?: "Bot"
+            recordActivity("Bot Section Updated", "Moved $botName to \"$targetLabel\"")
+            _toastEvents.tryEmit("Moved $botName to \"$targetLabel\"")
+        }
+    }
+
+    fun delegateTaskToBot(targetThreadId: String, task: String, openAfter: Boolean = true) {
+        val trimmedTask = task.trim()
+        if (trimmedTask.isEmpty()) {
+            _toastEvents.tryEmit("Delegation task cannot be empty")
+            return
+        }
+        val tier = uiState.value.preferredModelTier
+        val activeOpenAi = uiState.value.activeOpenAiEndpoint
+        viewModelScope.launch {
+            aiStateFlow.value = AiStreamState.Streaming(
+                threadId = targetThreadId,
+                partialText = "",
+                statusLabel = "Running delegated team task…"
+            )
+            try {
+                val (bot, _) = repository.delegateTaskToBot(
+                    targetThreadId = targetThreadId,
+                    task = trimmedTask,
+                    modelTier = tier,
+                    activeOpenAiEndpoint = activeOpenAi
+                )
+                aiStateFlow.value = AiStreamState.Idle
+                if (openAfter) {
+                    repository.setActiveThreadId(bot.id)
+                }
+                recordActivity("Team Task Completed", "${bot.title} finished delegated task")
+                _toastEvents.tryEmit("${bot.title} completed the delegated task")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Team delegation failed", e)
+                val msg = e.localizedMessage ?: "Team delegation failed"
+                aiStateFlow.value = AiStreamState.Error(targetThreadId, msg)
+                recordActivity("Delegation Failed", msg, isError = true)
+                _toastEvents.tryEmit(msg)
+            }
         }
     }
 
     fun addCustomSection(name: String) {
         val cleaned = name.trim()
         if (cleaned.isEmpty()) {
-            _toastEvents.tryEmit("Abschnittsname darf nicht leer sein")
+            _toastEvents.tryEmit("Section name cannot be empty")
             return
         }
         viewModelScope.launch {
             repository.addCustomSection(cleaned)
-            _toastEvents.tryEmit("Abschnitt \"$cleaned\" hinzugefügt")
+            _toastEvents.tryEmit("Added section \"$cleaned\"")
         }
     }
 
     fun deleteCustomSection(name: String) {
         viewModelScope.launch {
             repository.deleteCustomSection(name)
-            _toastEvents.tryEmit("Abschnitt \"$name\" entfernt")
+            _toastEvents.tryEmit("Removed section \"$name\"")
         }
     }
 
@@ -749,7 +838,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         roleLabel: String,
         shape: BotAvatarShape,
         accentHex: Long,
-        systemInstruction: String
+        systemInstruction: String,
+        avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
+        sectionName: String? = null
     ) {
         if (title.isBlank()) {
             _toastEvents.tryEmit("Bot name is required")
@@ -763,7 +854,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 accentHex = accentHex,
                 systemInstruction = systemInstruction.ifBlank {
                     "You are $title, a specialized reverse engineering assistant in BinnyLab."
-                }
+                },
+                avatarStyle = avatarStyle,
+                sectionName = sectionName
             )
             repository.setActiveThreadId(created.id)
             recordActivity("New Specialist Created", "Added ${created.title} (${created.roleLabel})")
