@@ -109,17 +109,33 @@ class OpenAiCompatibleService(
                 text
             } else {
                 val accumulated = StringBuilder()
+                var isInReasoningBlock = false
                 val source = body.source()
                 while (!source.exhausted()) {
                     val line = source.readUtf8Line() ?: break
-                    val delta = parseSseDataLine(line)
-                    if (delta == SSE_DONE_SENTINEL) {
+                    val event = parseSseEvent(line) ?: continue
+                    if (event.isDone) {
                         break
                     }
-                    if (!delta.isNullOrEmpty()) {
-                        accumulated.append(delta)
+                    if (!event.reasoningDelta.isNullOrEmpty()) {
+                        if (!isInReasoningBlock) {
+                            accumulated.append("<think>")
+                            isInReasoningBlock = true
+                        }
+                        accumulated.append(event.reasoningDelta)
                         onPartialText(accumulated.toString())
                     }
+                    if (!event.contentDelta.isNullOrEmpty()) {
+                        if (isInReasoningBlock) {
+                            accumulated.append("</think>\n")
+                            isInReasoningBlock = false
+                        }
+                        accumulated.append(event.contentDelta)
+                        onPartialText(accumulated.toString())
+                    }
+                }
+                if (isInReasoningBlock) {
+                    accumulated.append("</think>\n")
                 }
                 if (accumulated.isEmpty()) {
                     throw IOException("Endpoint stream completed without text content.")
@@ -317,12 +333,18 @@ class OpenAiCompatibleService(
             return array
         }
 
-        internal fun parseSseDataLine(line: String): String? {
+        internal data class SseEvent(
+            val contentDelta: String? = null,
+            val reasoningDelta: String? = null,
+            val isDone: Boolean = false
+        )
+
+        internal fun parseSseEvent(line: String): SseEvent? {
             val trimmed = line.trim()
             if (!trimmed.startsWith("data:")) return null
             val payload = trimmed.removePrefix("data:").trim()
             if (payload.isEmpty()) return null
-            if (payload == "[DONE]") return SSE_DONE_SENTINEL
+            if (payload == "[DONE]") return SseEvent(isDone = true)
 
             return runCatching {
                 val root = JSONObject(payload)
@@ -330,16 +352,27 @@ class OpenAiCompatibleService(
                 if (choices.length() == 0) return@runCatching null
                 val first = choices.getJSONObject(0)
                 val delta = first.optJSONObject("delta")
-                val deltaContent = delta?.opt("content")
-                when (deltaContent) {
-                    is String -> deltaContent
-                    else -> {
-                        val msg = first.optJSONObject("message")
-                        val msgContent = msg?.opt("content")
-                        if (msgContent is String) msgContent else null
-                    }
+                val msg = first.optJSONObject("message")
+
+                val content = (delta?.opt("content") as? String)
+                    ?: (msg?.opt("content") as? String)
+                val reasoning = (delta?.opt("reasoning_content") as? String)
+                    ?: (delta?.opt("reasoning") as? String)
+                    ?: (msg?.opt("reasoning_content") as? String)
+                    ?: (msg?.opt("reasoning") as? String)
+
+                if (content.isNullOrEmpty() && reasoning.isNullOrEmpty()) {
+                    null
+                } else {
+                    SseEvent(contentDelta = content, reasoningDelta = reasoning)
                 }
             }.getOrNull()
+        }
+
+        internal fun parseSseDataLine(line: String): String? {
+            val event = parseSseEvent(line) ?: return null
+            if (event.isDone) return SSE_DONE_SENTINEL
+            return event.contentDelta
         }
 
         internal fun parseNonStreamingContent(rawJson: String): String {
@@ -351,8 +384,10 @@ class OpenAiCompatibleService(
             }
             val message = choices.getJSONObject(0).optJSONObject("message")
                 ?: throw IOException("Response JSON missing 'message' object.")
+            val reasoning = (message.opt("reasoning_content") as? String)
+                ?: (message.opt("reasoning") as? String)
             val content = message.opt("content")
-            return when (content) {
+            val text = when (content) {
                 is String -> content
                 is JSONArray -> buildString {
                     for (i in 0 until content.length()) {
@@ -363,6 +398,11 @@ class OpenAiCompatibleService(
                     }
                 }
                 else -> ""
+            }
+            return if (!reasoning.isNullOrBlank()) {
+                "<think>${reasoning.trim()}</think>\n$text"
+            } else {
+                text
             }
         }
 

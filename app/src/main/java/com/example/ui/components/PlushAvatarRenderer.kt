@@ -47,19 +47,48 @@ private data class PlushBitmapKey(
  */
 object PlushAvatarCache {
 
-    private val cache = object : LruCache<PlushBitmapKey, ImageBitmap>(64) {}
+    private val cache = object : LruCache<PlushBitmapKey, ImageBitmap>(140) {}
+
+    fun resolveBucketPx(targetBodyPx: Float): Int {
+        val safeTargetPx = if (targetBodyPx.isFinite()) targetBodyPx else 112f
+        return when {
+            safeTargetPx <= 115f -> 112
+            safeTargetPx <= 220f -> 208
+            else -> 360
+        }
+    }
+
+    fun getCachedPlushBody(
+        shape: BotAvatarShape,
+        accentHex: Long,
+        targetBodyPx: Float
+    ): ImageBitmap? {
+        val bucketPx = resolveBucketPx(targetBodyPx)
+        val effectiveShape = if (shape == BotAvatarShape.GROUP_CLUSTER) {
+            BotAvatarShape.CIRCLE
+        } else {
+            shape
+        }
+        val key = PlushBitmapKey(shape = effectiveShape, accentHex = accentHex, bucketPx = bucketPx)
+        return cache.get(key)
+    }
+
+    fun prewarmPlushBody(
+        shape: BotAvatarShape,
+        accentHex: Long,
+        targetBodyPx: Float
+    ): ImageBitmap = getOrCreatePlushBody(
+        shape = shape,
+        accentHex = accentHex,
+        targetBodyPx = targetBodyPx
+    )
 
     fun getOrCreatePlushBody(
         shape: BotAvatarShape,
         accentHex: Long,
         targetBodyPx: Float
     ): ImageBitmap {
-        val safeTargetPx = if (targetBodyPx.isFinite()) targetBodyPx else 112f
-        val bucketPx = when {
-            safeTargetPx <= 115f -> 112
-            safeTargetPx <= 220f -> 208
-            else -> 360
-        }
+        val bucketPx = resolveBucketPx(targetBodyPx)
         val effectiveShape = if (shape == BotAvatarShape.GROUP_CLUSTER) {
             BotAvatarShape.CIRCLE
         } else {

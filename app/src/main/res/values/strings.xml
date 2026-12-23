@@ -47,6 +47,8 @@
     <string name="create_bot_title">Create Agent</string>
     <string name="create_bot_name_label">Name</string>
     <string name="create_bot_name_placeholder">Give your agent a name</string>
+    <string name="create_bot_prompt_label">System Prompt</string>
+    <string name="create_bot_prompt_placeholder">Describe what this agent specializes in (e.g. Smali tracing, Compose UI)</string>
     <string name="create_bot_style_label">Style</string>
     <string name="create_bot_style_plush">Plush</string>
     <string name="create_bot_style_flat">Flat</string>
@@ -57,7 +59,7 @@
     <string name="cd_close">Close</string>
     <string name="cd_confirm">Confirm</string>
     <string name="cd_replay_animation">Replay animation</string>
-    <string name="cd_randomize_bot">Randomize shape and color</string>
+    <string name="cd_randomize_bot">Randomize name, shape, color, and expert prompt</string>
     <string name="cd_open_bot_profile">Open bot profile and computer</string>
     <string name="cd_computer_help">Computer help</string>
     <string name="cd_share_bot">Share bot overview</string>
@@ -109,4 +111,14 @@
     <string name="cd_footer_activity">Open activity feed</string>
     <string name="cd_footer_crew">Open team bots</string>
     <string name="cd_cancel">Cancel</string>
+    <string name="cd_bot_reply_options">Bot reply options</string>
+    <string name="bot_reply_action_edit">Edit Message</string>
+    <string name="bot_reply_action_show_thinking">Show Thinking</string>
+    <string name="bot_reply_action_hide_thinking">Hide Thinking</string>
+    <string name="bot_reply_action_refine">Refine</string>
+    <string name="bot_reply_action_rephrase">Rephrase</string>
+    <string name="bot_reply_action_copy">Copy</string>
+    <string name="bot_reply_thinking_title">Model Thinking</string>
+    <string name="bot_reply_thinking_empty">No reasoning trace was emitted for this reply.</string>
+    <string name="bot_reply_explain_reasoning">Explain Reasoning</string>
 </resources>

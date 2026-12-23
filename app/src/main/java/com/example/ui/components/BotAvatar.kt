@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -56,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.example.ui.theme.BotBlue
 import com.example.ui.theme.BotOrange
@@ -86,7 +90,8 @@ fun BotAvatar(
     interactive: Boolean = false,
     isThinking: Boolean = false,
     externalReactionTrigger: Int = 0,
-    onAvatarTap: (() -> Unit)? = null
+    onAvatarTap: (() -> Unit)? = null,
+    onAvatarLongPress: (() -> Unit)? = null
 ) {
     val fillColor = Color(accentHex)
     if (shape == BotAvatarShape.GROUP_CLUSTER) {
@@ -101,8 +106,31 @@ fun BotAvatar(
         return
     }
 
-    val haptic = LocalHapticFeedback.current
+    val workspaceHaptics = rememberWorkspaceHaptics()
+    val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val effectiveAnimated = animated && !reducedMotion
     val scope = rememberCoroutineScope()
+
+    val steadyPlushPx = remember(size, density) {
+        with(density) { (size.toPx() * 0.80f * PlushAvatarCache.paddingRatio).coerceAtLeast(48f) }
+    }
+    var cachedPlushBitmap by remember(shape, accentHex, steadyPlushPx, style) {
+        mutableStateOf<ImageBitmap?>(
+            if (style == BotAvatarStyle.PLUSH) {
+                PlushAvatarCache.getCachedPlushBody(shape, accentHex, steadyPlushPx)
+            } else {
+                null
+            }
+        )
+    }
+    LaunchedEffect(shape, accentHex, steadyPlushPx, style) {
+        if (style == BotAvatarStyle.PLUSH && cachedPlushBitmap == null) {
+            cachedPlushBitmap = withContext(Dispatchers.Default) {
+                PlushAvatarCache.prewarmPlushBody(shape, accentHex, steadyPlushPx)
+            }
+        }
+    }
 
     // Deterministic per-bot phase offset so avatars feel unique rather than moving in unison
     val seed = remember(shape, accentHex) {
@@ -111,7 +139,7 @@ fun BotAvatar(
     }
 
     // Continuous idle breathing, bobbing, tilt & eye glancing
-    val idleClock = if (animated) {
+    val idleClock = if (effectiveAnimated) {
         val transition = rememberInfiniteTransition(label = "bot_avatar_idle")
         val phase by transition.animateFloat(
             initialValue = 0f,
@@ -153,8 +181,8 @@ fun BotAvatar(
 
     // Natural periodic blink
     val blinkAnim = remember { Animatable(1f) }
-    LaunchedEffect(animated, seed) {
-        if (!animated) {
+    LaunchedEffect(effectiveAnimated, seed) {
+        if (!effectiveAnimated) {
             blinkAnim.snapTo(1f)
             return@LaunchedEffect
         }
@@ -253,14 +281,15 @@ fun BotAvatar(
     }
 
     val interactionModifier = if (interactive) {
-        Modifier.pointerInput(Unit) {
+        Modifier.pointerInput(onAvatarTap, onAvatarLongPress, workspaceHaptics) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val startPos = down.position
                 var maxTravel = 0f
+                var didTriggerLongPress = false
                 val radius = (this.size.width.coerceAtLeast(1)) / 2f
 
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                workspaceHaptics.selectionTick()
                 scope.launch {
                     pressScaleX.animateTo(1.14f, spring(stiffness = Spring.StiffnessMedium))
                 }
@@ -275,6 +304,22 @@ fun BotAvatar(
                 scope.launch { touchEyeY.snapTo(initialDy * 0.10f) }
                 scope.launch { dragTiltDeg.snapTo(initialDx * 14f) }
 
+                val holdJob = scope.launch {
+                    delay(175L)
+                    if (maxTravel < viewConfiguration.touchSlop * 2.2f) {
+                        workspaceHaptics.holdPulse()
+                        rippleProgress.snapTo(0.18f)
+                        pressScaleX.animateTo(1.19f, spring(stiffness = Spring.StiffnessMediumLow))
+                    }
+                    delay(220L)
+                    if (maxTravel < viewConfiguration.touchSlop * 2.2f) {
+                        didTriggerLongPress = true
+                        workspaceHaptics.longPressConfirm()
+                        triggerReactionBurst()
+                        onAvatarLongPress?.invoke()
+                    }
+                }
+
                 do {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -283,6 +328,9 @@ fun BotAvatar(
                         change.position.y - startPos.y
                     )
                     if (dist > maxTravel) maxTravel = dist
+                    if (dist > viewConfiguration.touchSlop * 2.2f && holdJob.isActive) {
+                        holdJob.cancel()
+                    }
 
                     val nx = ((change.position.x - radius) / radius).coerceIn(-1.2f, 1.2f)
                     val ny = ((change.position.y - radius) / radius).coerceIn(-1.2f, 1.2f)
@@ -295,7 +343,9 @@ fun BotAvatar(
                     }
                 } while (event.changes.any { it.pressed })
 
-                // Release: return eyes & tilt smoothly, trigger pop reaction if tapped
+                holdJob.cancel()
+
+                // Release: return eyes & tilt smoothly, trigger pop reaction if tapped (not long-pressed)
                 scope.launch {
                     touchEyeX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
                 }
@@ -306,10 +356,11 @@ fun BotAvatar(
                     dragTiltDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
                 }
 
-                if (maxTravel < viewConfiguration.touchSlop * 2.5f) {
+                if (!didTriggerLongPress && maxTravel < viewConfiguration.touchSlop * 2.5f) {
+                    workspaceHaptics.tap()
                     triggerReactionBurst()
                     onAvatarTap?.invoke()
-                } else {
+                } else if (!didTriggerLongPress) {
                     scope.launch {
                         pressScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
                     }
@@ -425,22 +476,23 @@ fun BotAvatar(
                     if (style == BotAvatarStyle.PLUSH) {
                         val coreDrawSize = w * bodyScaleBase
                         val plushDrawSize = coreDrawSize * PlushAvatarCache.paddingRatio
-                        val plushImage = PlushAvatarCache.getOrCreatePlushBody(
-                            shape = shape,
-                            accentHex = accentHex,
-                            targetBodyPx = plushDrawSize
-                        )
-                        drawImage(
-                            image = plushImage,
-                            dstOffset = IntOffset(
-                                (cx - plushDrawSize / 2f).roundToInt(),
-                                (cy - plushDrawSize / 2f).roundToInt()
-                            ),
-                            dstSize = IntSize(
-                                plushDrawSize.roundToInt().coerceAtLeast(1),
-                                plushDrawSize.roundToInt().coerceAtLeast(1)
+                        val plushImage = cachedPlushBitmap
+                        if (plushImage != null) {
+                            drawImage(
+                                image = plushImage,
+                                dstOffset = IntOffset(
+                                    (cx - plushDrawSize / 2f).roundToInt(),
+                                    (cy - plushDrawSize / 2f).roundToInt()
+                                ),
+                                dstSize = IntSize(
+                                    plushDrawSize.roundToInt().coerceAtLeast(1),
+                                    plushDrawSize.roundToInt().coerceAtLeast(1)
+                                )
                             )
-                        )
+                        } else {
+                            // Crisp silhouette fallback for the few ms while background cache warms
+                            drawPath(path = path, color = fillColor)
+                        }
 
                         val (plushEyeBaseX, plushEyeBaseY, plushEyeTilt) = when (shape) {
                             BotAvatarShape.TRIANGLE, BotAvatarShape.DROPLET -> Triple(0.025f, -0.02f, -6f)

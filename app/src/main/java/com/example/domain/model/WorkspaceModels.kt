@@ -110,6 +110,42 @@ object WorkspaceSections {
     )
 }
 
+data class SectionWorkflow(
+    val sectionName: String,
+    val description: String = "",
+    val workflowInstruction: String = "",
+    val defaultEndpointId: String? = null
+)
+
+enum class EngineSource(val badgeLabel: String) {
+    BOT_OVERRIDE("Bot Profile"),
+    SECTION_DEFAULT("Section Route"),
+    GLOBAL_DEFAULT("Global")
+}
+
+data class ResolvedBotEngine(
+    val source: EngineSource,
+    val geminiTier: GeminiModelTier,
+    val openAiEndpoint: EndpointConfig?
+) {
+    val isCustomOpenAi: Boolean get() = openAiEndpoint != null
+    val displayLabel: String
+        get() = if (openAiEndpoint != null) {
+            "${openAiEndpoint.name} · ${openAiEndpoint.modelName}"
+        } else {
+            geminiTier.displayName
+        }
+    val displayUrl: String
+        get() = if (openAiEndpoint != null) {
+            val trimmed = openAiEndpoint.baseUrl.trim().trimEnd('/')
+            if (trimmed.endsWith("/chat/completions", ignoreCase = true)) trimmed else "$trimmed/chat/completions"
+        } else {
+            "gemini://${geminiTier.modelId}"
+        }
+}
+
+const val GEMINI_OVERRIDE_PREFIX = "__gemini__:"
+
 data class BotThread(
     val id: String,
     val title: String,
@@ -123,8 +159,79 @@ data class BotThread(
     val lastPreview: String,
     val sortOrder: Int,
     val avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
-    val assignedSection: String? = null
+    val assignedSection: String? = null,
+    val assignedEndpointId: String? = null
 )
+
+fun resolveBotEngine(
+    thread: BotThread,
+    endpoints: List<EndpointConfig>,
+    sectionWorkflows: Map<String, SectionWorkflow>,
+    customSections: Set<String>,
+    globalActiveOpenAiId: String?,
+    globalGeminiTier: GeminiModelTier
+): ResolvedBotEngine {
+    val openAiById = endpoints
+        .filter { it.type == EndpointType.OPENAI_COMPATIBLE }
+        .associateBy { it.id }
+
+    // 1. Explicit per-bot override
+    val botOverride = thread.assignedEndpointId?.trim()?.takeIf { it.isNotEmpty() }
+    if (botOverride != null) {
+        if (botOverride.startsWith(GEMINI_OVERRIDE_PREFIX)) {
+            val tierName = botOverride.removePrefix(GEMINI_OVERRIDE_PREFIX)
+            val tier = runCatching { GeminiModelTier.valueOf(tierName) }.getOrNull()
+            if (tier != null) {
+                return ResolvedBotEngine(
+                    source = EngineSource.BOT_OVERRIDE,
+                    geminiTier = tier,
+                    openAiEndpoint = null
+                )
+            }
+        } else {
+            openAiById[botOverride]?.let { ep ->
+                return ResolvedBotEngine(
+                    source = EngineSource.BOT_OVERRIDE,
+                    geminiTier = globalGeminiTier,
+                    openAiEndpoint = ep
+                )
+            }
+        }
+    }
+
+    // 2. Section workflow default route
+    val sectionName = resolveBotSection(thread, customSections)
+    val sectionEndpointId = sectionWorkflows[sectionName]?.defaultEndpointId?.trim()?.takeIf { it.isNotEmpty() }
+    if (sectionEndpointId != null) {
+        if (sectionEndpointId.startsWith(GEMINI_OVERRIDE_PREFIX)) {
+            val tierName = sectionEndpointId.removePrefix(GEMINI_OVERRIDE_PREFIX)
+            val tier = runCatching { GeminiModelTier.valueOf(tierName) }.getOrNull()
+            if (tier != null) {
+                return ResolvedBotEngine(
+                    source = EngineSource.SECTION_DEFAULT,
+                    geminiTier = tier,
+                    openAiEndpoint = null
+                )
+            }
+        } else {
+            openAiById[sectionEndpointId]?.let { ep ->
+                return ResolvedBotEngine(
+                    source = EngineSource.SECTION_DEFAULT,
+                    geminiTier = globalGeminiTier,
+                    openAiEndpoint = ep
+                )
+            }
+        }
+    }
+
+    // 3. Global workspace engine fallback
+    val globalOpenAi = globalActiveOpenAiId?.let { openAiById[it] }
+    return ResolvedBotEngine(
+        source = EngineSource.GLOBAL_DEFAULT,
+        geminiTier = globalGeminiTier,
+        openAiEndpoint = globalOpenAi
+    )
+}
 
 fun resolveBotSection(
     thread: BotThread,

@@ -16,9 +16,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Refresh
@@ -440,7 +442,10 @@ internal fun EndpointConfigFormContent(
 internal fun SavedEndpointCard(
     endpoint: EndpointConfig,
     isActiveEngine: Boolean,
+    assignedBotCount: Int = 0,
     onUseAsEngine: () -> Unit,
+    onAssignToBots: () -> Unit = {},
+    onDuplicate: () -> Unit = {},
     onProbe: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -504,6 +509,19 @@ internal fun SavedEndpointCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        if (assignedBotCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "$assignedBotCount bot${if (assignedBotCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = endpoint.baseUrl,
@@ -513,7 +531,7 @@ internal fun SavedEndpointCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (isOpenAi && endpoint.modelName.isNotBlank()) {
-                        val keyTag = if (endpoint.hasApiKey) " • Key stored" else " • No key"
+                        val keyTag = if (endpoint.hasApiKey) " • Key encrypted" else " • No key"
                         Text(
                             text = "Model: ${endpoint.modelName}$keyTag",
                             style = MaterialTheme.typography.bodySmall,
@@ -532,6 +550,16 @@ internal fun SavedEndpointCard(
                             imageVector = Icons.Outlined.NetworkCheck,
                             contentDescription = "Probe endpoint",
                             tint = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    IconButton(
+                        onClick = onDuplicate,
+                        modifier = Modifier.testTag("duplicate_endpoint_${endpoint.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Duplicate profile",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(
@@ -594,19 +622,42 @@ internal fun SavedEndpointCard(
                 }
 
                 if (isOpenAi) {
-                    if (isActiveEngine) {
-                        Text(
-                            text = "Active",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 8.dp)
-                        )
-                    } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         TextButton(
-                            onClick = onUseAsEngine,
-                            modifier = Modifier.testTag("use_endpoint_${endpoint.id}")
+                            onClick = onAssignToBots,
+                            modifier = Modifier.testTag("assign_bots_endpoint_${endpoint.id}")
                         ) {
-                            Text("Use")
+                            Icon(
+                                imageVector = Icons.Outlined.Hub,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .size(16.dp)
+                            )
+                            Text("Assign")
+                        }
+                        if (isActiveEngine) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "Default",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        } else {
+                            TextButton(
+                                onClick = onUseAsEngine,
+                                modifier = Modifier.testTag("use_endpoint_${endpoint.id}")
+                            ) {
+                                Text("Set Default")
+                            }
                         }
                     }
                 }

@@ -3,9 +3,11 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
@@ -68,11 +74,17 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
+import com.example.domain.model.EndpointConfig
+import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.WorkspaceSections
+import com.example.domain.model.resolveBotEngine
 import com.example.domain.model.resolveBotSection
 import com.example.ui.components.BotAvatar
+import com.example.ui.components.LocalReducedMotion
 import com.example.ui.components.WithSafeTextToolbar
 import com.example.ui.components.dismissWithTextCleanup
+import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.theme.LocalWorkspaceColors
 
 private data class SidebarSectionUiModel(
@@ -103,13 +115,23 @@ fun WorkspaceSidebar(
     onAddCustomSection: (String) -> Unit,
     onDeleteCustomSection: (String) -> Unit,
     onMoveBotToSection: (String, String) -> Unit,
+    endpoints: List<EndpointConfig> = emptyList(),
+    sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
+    globalActiveOpenAiId: String? = null,
+    globalGeminiTier: GeminiModelTier = GeminiModelTier.HYDROGEN_BALANCED,
+    onAssignEndpointToBot: (String, String?) -> Unit = { _, _ -> },
+    onUpsertSectionWorkflow: (SectionWorkflow) -> Unit = {},
+    onRenameCustomSection: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     thinkingThreadId: String? = null
 ) {
     val workspaceColors = LocalWorkspaceColors.current
+    val haptics = rememberWorkspaceHaptics()
     var showAddSectionDialog by remember { mutableStateOf(false) }
     var assignBotsSection by remember { mutableStateOf<String?>(null) }
     var moveTargetBot by remember { mutableStateOf<BotThread?>(null) }
+    var endpointTargetBot by remember { mutableStateOf<BotThread?>(null) }
+    var editingWorkflow by remember { mutableStateOf<SectionWorkflow?>(null) }
 
     val orderedThreads = remember(threads) {
         threads.sortedWith(compareByDescending<BotThread> { it.isFeatured }.thenBy { it.sortOrder })
@@ -240,7 +262,7 @@ fun WorkspaceSidebar(
         ) {
             // Featured Bot Avatar Grid (2 + 2 + centered 1 for 5 items)
             if (featuredBots.isNotEmpty()) {
-                item(key = "featured_bot_grid") {
+                item(key = "featured_bot_grid", contentType = "featured_grid") {
                     val rows = featuredBots.chunked(2)
                     Column(
                         modifier = Modifier
@@ -267,6 +289,8 @@ fun WorkspaceSidebar(
                                         isThinking = bot.id == thinkingThreadId,
                                         showStarBadge = absoluteIdx == 0,
                                         onClick = { onSelectThread(bot.id) },
+                                        onMoveBot = { moveTargetBot = bot },
+                                        onAssignEndpoint = { endpointTargetBot = bot },
                                         modifier = Modifier.width(108.dp)
                                     )
                                 }
@@ -278,17 +302,26 @@ fun WorkspaceSidebar(
 
             // Collapsible Section Accordion Rows
             sections.forEach { section ->
-                item(key = "section_${section.key}") {
+                item(key = "section_${section.key}", contentType = "section_row") {
+                    val workflow = sectionWorkflows[section.key]
                     SidebarSectionRow(
                         section = section,
+                        workflow = workflow,
                         isExpanded = section.key in expandedSections || searchQuery.isNotBlank(),
                         activeThreadId = activeThreadId,
                         thinkingThreadId = thinkingThreadId,
-                        onToggleExpand = { onToggleSectionExpanded(section.key) },
+                        onToggleExpand = {
+                            haptics.selectionTick()
+                            onToggleSectionExpanded(section.key)
+                        },
                         onSelectThread = onSelectThread,
                         onOpenCreateBot = { onOpenCreateBot(section.key) },
                         onAssignBots = { assignBotsSection = section.key },
+                        onEditWorkflow = {
+                            editingWorkflow = workflow ?: SectionWorkflow(sectionName = section.key)
+                        },
                         onMoveBot = { thread -> moveTargetBot = thread },
+                        onAssignEndpoint = { thread -> endpointTargetBot = thread },
                         onOpenCrewOverview = onOpenCrewOverview,
                         onDeleteSection = { onDeleteCustomSection(section.key) }
                     )
@@ -296,7 +329,7 @@ fun WorkspaceSidebar(
             }
 
             // "+ Section" Pill Button
-            item(key = "add_section_button") {
+            item(key = "add_section_button", contentType = "add_section_button") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -380,8 +413,44 @@ fun WorkspaceSidebar(
             onDismiss = { moveTargetBot = null }
         )
     }
+
+    endpointTargetBot?.let { bot ->
+        val inherited = resolveBotEngine(
+            thread = bot.copy(assignedEndpointId = null),
+            endpoints = endpoints,
+            sectionWorkflows = sectionWorkflows,
+            customSections = customSections,
+            globalActiveOpenAiId = globalActiveOpenAiId,
+            globalGeminiTier = globalGeminiTier
+        )
+        AssignBotEndpointDialog(
+            botTitle = bot.title,
+            currentEndpointId = bot.assignedEndpointId,
+            inheritedLabel = inherited.displayLabel,
+            endpoints = endpoints,
+            onSelectEndpoint = { epId -> onAssignEndpointToBot(bot.id, epId) },
+            onDismiss = { endpointTargetBot = null }
+        )
+    }
+
+    editingWorkflow?.let { workflow ->
+        val isCustom = workflow.sectionName in customSections
+        EditSectionWorkflowDialog(
+            workflow = workflow,
+            isCustomSection = isCustom,
+            endpoints = endpoints,
+            onSave = { updated, renamedTo ->
+                if (renamedTo != null) {
+                    onRenameCustomSection(workflow.sectionName, renamedTo)
+                }
+                onUpsertSectionWorkflow(updated)
+            },
+            onDismiss = { editingWorkflow = null }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeaturedGridBotItem(
     thread: BotThread,
@@ -389,71 +458,182 @@ private fun FeaturedGridBotItem(
     isThinking: Boolean,
     showStarBadge: Boolean,
     onClick: () -> Unit,
+    onMoveBot: () -> Unit,
+    onAssignEndpoint: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val workspaceColors = LocalWorkspaceColors.current
+    val haptics = rememberWorkspaceHaptics()
     var bounceCount by remember { mutableStateOf(0) }
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable {
-                bounceCount++
-                onClick()
-            }
-            .padding(vertical = 4.dp, horizontal = 4.dp)
-            .testTag("bot_item_${thread.id}"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(72.dp)
+    var showQuickMenu by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .combinedClickable(
+                    onClick = {
+                        haptics.tap()
+                        bounceCount++
+                        onClick()
+                    },
+                    onLongClick = {
+                        haptics.longPressConfirm()
+                        bounceCount++
+                        showQuickMenu = true
+                    }
+                )
+                .padding(vertical = 4.dp, horizontal = 4.dp)
+                .testTag("bot_item_${thread.id}"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            BotAvatar(
-                shape = thread.avatarShape,
-                accentHex = thread.accentHex,
-                size = 68.dp,
-                style = thread.avatarStyle,
-                tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
-                animated = true,
-                isThinking = isThinking,
-                externalReactionTrigger = bounceCount
-            )
-            if (showStarBadge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = (-1).dp, y = (-1).dp)
-                        .size(23.dp)
-                        .clip(CircleShape)
-                        .background(workspaceColors.starBadge)
-                        .border(2.dp, workspaceColors.sidebarSurface, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(12.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(72.dp)
+            ) {
+                BotAvatar(
+                    shape = thread.avatarShape,
+                    accentHex = thread.accentHex,
+                    size = 68.dp,
+                    style = thread.avatarStyle,
+                    tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
+                    animated = true,
+                    isThinking = isThinking,
+                    externalReactionTrigger = bounceCount,
+                    onAvatarLongPress = {
+                        bounceCount++
+                        showQuickMenu = true
+                    }
+                )
+                if (showStarBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = (-1).dp, y = (-1).dp)
+                            .size(23.dp)
+                            .clip(CircleShape)
+                            .background(workspaceColors.starBadge)
+                            .border(2.dp, workspaceColors.sidebarSurface, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                } else if (thread.assignedEndpointId != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = (-2).dp, y = (-2).dp)
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(2.dp, workspaceColors.sidebarSurface, CircleShape)
                     )
                 }
             }
+            Text(
+                text = thread.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 13.5.sp
+                ),
+                color = if (isActive) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    workspaceColors.endpointText
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-        Text(
-            text = thread.title,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 13.5.sp
-            ),
-            color = if (isActive) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                workspaceColors.endpointText
+
+        BotQuickActionsMenu(
+            expanded = showQuickMenu,
+            thread = thread,
+            onDismiss = { showQuickMenu = false },
+            onOpenChat = {
+                showQuickMenu = false
+                onClick()
             },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
+            onMoveToSection = {
+                showQuickMenu = false
+                onMoveBot()
+            },
+            onAssignEndpoint = {
+                showQuickMenu = false
+                onAssignEndpoint()
+            }
+        )
+    }
+}
+
+@Composable
+private fun BotQuickActionsMenu(
+    expanded: Boolean,
+    thread: BotThread,
+    onDismiss: () -> Unit,
+    onOpenChat: () -> Unit,
+    onMoveToSection: () -> Unit,
+    onAssignEndpoint: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text("Open Chat") },
+            onClick = onOpenChat,
+            modifier = Modifier.testTag("bot_quick_open_${thread.id}")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.DriveFileMove,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text("Move to Section") },
+            onClick = onMoveToSection,
+            modifier = Modifier.testTag("bot_quick_move_${thread.id}")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Hub,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = {
+                Text(
+                    if (thread.assignedEndpointId != null) {
+                        "Assign AI Endpoint (Override)"
+                    } else {
+                        "Assign AI Endpoint"
+                    }
+                )
+            },
+            onClick = onAssignEndpoint,
+            modifier = Modifier.testTag("bot_quick_endpoint_${thread.id}")
         )
     }
 }
@@ -461,6 +641,7 @@ private fun FeaturedGridBotItem(
 @Composable
 private fun SidebarSectionRow(
     section: SidebarSectionUiModel,
+    workflow: SectionWorkflow?,
     isExpanded: Boolean,
     activeThreadId: String?,
     thinkingThreadId: String?,
@@ -468,14 +649,24 @@ private fun SidebarSectionRow(
     onSelectThread: (String) -> Unit,
     onOpenCreateBot: () -> Unit,
     onAssignBots: () -> Unit,
+    onEditWorkflow: () -> Unit,
     onMoveBot: (BotThread) -> Unit,
+    onAssignEndpoint: (BotThread) -> Unit,
     onOpenCrewOverview: () -> Unit,
     onDeleteSection: () -> Unit
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val chevronTarget = if (isExpanded) 180f else 0f
     val chevronRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 180f else 0f,
+        targetValue = chevronTarget,
         label = "section_chevron_rotation"
     )
+    val effectiveRotation = if (reducedMotion) chevronTarget else chevronRotation
+    val hasConfiguredWorkflow = workflow != null && (
+        workflow.description.isNotBlank() ||
+            workflow.workflowInstruction.isNotBlank() ||
+            !workflow.defaultEndpointId.isNullOrBlank()
+        )
     var showMenu by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -508,6 +699,15 @@ private fun SidebarSectionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (hasConfiguredWorkflow) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
                 if (section.bots.isNotEmpty()) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
@@ -523,7 +723,7 @@ private fun SidebarSectionRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(18.dp)
-                        .rotate(chevronRotation)
+                        .rotate(effectiveRotation)
                 )
             }
 
@@ -547,6 +747,21 @@ private fun SidebarSectionRow(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.AccountTree,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = { Text("Workflow & Routing") },
+                            onClick = {
+                                showMenu = false
+                                onEditWorkflow()
+                            },
+                            modifier = Modifier.testTag("section_workflow_${section.key}")
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.section_assign_bots)) },
                             onClick = {
@@ -594,6 +809,16 @@ private fun SidebarSectionRow(
                     .padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (hasConfiguredWorkflow && !workflow?.description.isNullOrBlank()) {
+                    Text(
+                        text = workflow?.description.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
                 if (section.bots.isEmpty()) {
                     Row(
                         modifier = Modifier
@@ -623,7 +848,8 @@ private fun SidebarSectionRow(
                             isActive = thread.id == activeThreadId,
                             isThinking = thread.id == thinkingThreadId,
                             onClick = { onSelectThread(thread.id) },
-                            onMoveClick = { onMoveBot(thread) }
+                            onMoveClick = { onMoveBot(thread) },
+                            onAssignEndpoint = { onAssignEndpoint(thread) }
                         )
                     }
                 }
@@ -632,79 +858,128 @@ private fun SidebarSectionRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompactSectionBotRow(
     thread: BotThread,
     isActive: Boolean,
     isThinking: Boolean,
     onClick: () -> Unit,
-    onMoveClick: () -> Unit
+    onMoveClick: () -> Unit,
+    onAssignEndpoint: () -> Unit
 ) {
+    val haptics = rememberWorkspaceHaptics()
     val shape = RoundedCornerShape(12.dp)
     var bounceCount by remember { mutableStateOf(0) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                if (isActive) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent
-            )
-            .then(
-                if (isActive) {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                } else {
-                    Modifier
-                }
-            )
-            .clickable {
-                bounceCount++
-                onClick()
-            }
-            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
-            .testTag("section_bot_item_${thread.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        BotAvatar(
-            shape = thread.avatarShape,
-            accentHex = thread.accentHex,
-            size = 26.dp,
-            style = thread.avatarStyle,
-            tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
-            animated = true,
-            isThinking = isThinking,
-            externalReactionTrigger = bounceCount
-        )
-        Text(
-            text = thread.title,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
-            ),
-            color = if (isActive) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = thread.timestampLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-        )
-        IconButton(
-            onClick = onMoveClick,
-            modifier = Modifier.testTag("move_bot_section_button_${thread.id}")
+    var showQuickMenu by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    if (isActive) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent
+                )
+                .then(
+                    if (isActive) {
+                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                    } else {
+                        Modifier
+                    }
+                )
+                .combinedClickable(
+                    onClick = {
+                        haptics.tap()
+                        bounceCount++
+                        onClick()
+                    },
+                    onLongClick = {
+                        haptics.longPressConfirm()
+                        bounceCount++
+                        showQuickMenu = true
+                    }
+                )
+                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                .testTag("section_bot_item_${thread.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.MoreHoriz,
-                contentDescription = stringResource(R.string.cd_move_bot_section),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                modifier = Modifier.size(16.dp)
+            Box(contentAlignment = Alignment.BottomEnd) {
+                BotAvatar(
+                    shape = thread.avatarShape,
+                    accentHex = thread.accentHex,
+                    size = 26.dp,
+                    style = thread.avatarStyle,
+                    tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
+                    animated = true,
+                    isThinking = isThinking,
+                    externalReactionTrigger = bounceCount,
+                    onAvatarLongPress = {
+                        bounceCount++
+                        showQuickMenu = true
+                    }
+                )
+                if (thread.assignedEndpointId != null) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 2.dp, y = 2.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(1.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                    )
+                }
+            }
+            Text(
+                text = thread.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = if (isActive) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            Text(
+                text = thread.timestampLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
+            IconButton(
+                onClick = { showQuickMenu = true },
+                modifier = Modifier.testTag("move_bot_section_button_${thread.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreHoriz,
+                    contentDescription = stringResource(R.string.cd_move_bot_section),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
+
+        BotQuickActionsMenu(
+            expanded = showQuickMenu,
+            thread = thread,
+            onDismiss = { showQuickMenu = false },
+            onOpenChat = {
+                showQuickMenu = false
+                onClick()
+            },
+            onMoveToSection = {
+                showQuickMenu = false
+                onMoveClick()
+            },
+            onAssignEndpoint = {
+                showQuickMenu = false
+                onAssignEndpoint()
+            }
+        )
     }
 }
 

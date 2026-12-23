@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.SectionWorkflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
@@ -27,7 +28,12 @@ data class WorkspacePreferences(
     val flatBotIds: Set<String> = emptySet(),
     val customSections: Set<String> = emptySet(),
     val expandedSections: Set<String> = emptySet(),
-    val botSectionAssignments: Map<String, String> = emptyMap()
+    val botSectionAssignments: Map<String, String> = emptyMap(),
+    val botEndpointAssignments: Map<String, String> = emptyMap(),
+    val sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
+    val hapticsEnabled: Boolean = true,
+    val reducedMotion: Boolean = false,
+    val autoScrollStreaming: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -41,6 +47,11 @@ class PreferencesRepository(private val context: Context) {
         val CUSTOM_SECTIONS = stringSetPreferencesKey("custom_sidebar_sections")
         val EXPANDED_SECTIONS = stringSetPreferencesKey("expanded_sidebar_sections")
         val BOT_SECTION_ASSIGNMENTS = stringPreferencesKey("bot_section_assignments")
+        val BOT_ENDPOINT_ASSIGNMENTS = stringPreferencesKey("bot_endpoint_assignments")
+        val SECTION_WORKFLOWS = stringPreferencesKey("section_workflows")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
+        val AUTO_SCROLL_STREAMING = booleanPreferencesKey("auto_scroll_streaming")
     }
 
     val preferences: Flow<WorkspacePreferences> = context.workspacePrefsDataStore.data.map { prefs ->
@@ -56,7 +67,12 @@ class PreferencesRepository(private val context: Context) {
             flatBotIds = prefs[Keys.FLAT_BOT_IDS] ?: emptySet(),
             customSections = prefs[Keys.CUSTOM_SECTIONS] ?: emptySet(),
             expandedSections = prefs[Keys.EXPANDED_SECTIONS] ?: emptySet(),
-            botSectionAssignments = decodeAssignments(prefs[Keys.BOT_SECTION_ASSIGNMENTS])
+            botSectionAssignments = decodeAssignments(prefs[Keys.BOT_SECTION_ASSIGNMENTS]),
+            botEndpointAssignments = decodeAssignments(prefs[Keys.BOT_ENDPOINT_ASSIGNMENTS]),
+            sectionWorkflows = decodeWorkflows(prefs[Keys.SECTION_WORKFLOWS]),
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
+            autoScrollStreaming = prefs[Keys.AUTO_SCROLL_STREAMING] ?: true
         )
     }
 
@@ -148,6 +164,98 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setBotEndpointAssignment(threadId: String, endpointId: String?) {
+        val cleaned = endpointId?.trim()?.takeIf { it.isNotEmpty() }
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.BOT_ENDPOINT_ASSIGNMENTS]).toMutableMap()
+            if (cleaned == null) {
+                map.remove(threadId)
+            } else {
+                map[threadId] = cleaned
+            }
+            prefs[Keys.BOT_ENDPOINT_ASSIGNMENTS] = encodeAssignments(map)
+        }
+    }
+
+    suspend fun clearEndpointReferences(endpointId: String) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val botMap = decodeAssignments(prefs[Keys.BOT_ENDPOINT_ASSIGNMENTS])
+                .filterValues { it != endpointId }
+            prefs[Keys.BOT_ENDPOINT_ASSIGNMENTS] = encodeAssignments(botMap)
+
+            val wfMap = decodeWorkflows(prefs[Keys.SECTION_WORKFLOWS]).mapValues { (_, wf) ->
+                if (wf.defaultEndpointId == endpointId) wf.copy(defaultEndpointId = null) else wf
+            }
+            prefs[Keys.SECTION_WORKFLOWS] = encodeWorkflows(wfMap)
+        }
+    }
+
+    suspend fun upsertSectionWorkflow(workflow: SectionWorkflow) {
+        val cleanedName = workflow.sectionName.trim()
+        if (cleanedName.isEmpty()) return
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeWorkflows(prefs[Keys.SECTION_WORKFLOWS]).toMutableMap()
+            map[cleanedName] = workflow.copy(
+                sectionName = cleanedName,
+                description = workflow.description.trim(),
+                workflowInstruction = workflow.workflowInstruction.trim(),
+                defaultEndpointId = workflow.defaultEndpointId?.trim()?.takeIf { it.isNotEmpty() }
+            )
+            prefs[Keys.SECTION_WORKFLOWS] = encodeWorkflows(map)
+        }
+    }
+
+    suspend fun deleteSectionWorkflow(sectionName: String) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeWorkflows(prefs[Keys.SECTION_WORKFLOWS]).toMutableMap()
+            map.remove(sectionName)
+            prefs[Keys.SECTION_WORKFLOWS] = encodeWorkflows(map)
+        }
+    }
+
+    suspend fun renameCustomSection(oldName: String, newName: String) {
+        val cleanedOld = oldName.trim()
+        val cleanedNew = newName.trim()
+        if (cleanedOld.isEmpty() || cleanedNew.isEmpty() || cleanedOld == cleanedNew) return
+        context.workspacePrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_SECTIONS]?.toMutableSet() ?: mutableSetOf()
+            if (current.remove(cleanedOld)) {
+                current.add(cleanedNew)
+                prefs[Keys.CUSTOM_SECTIONS] = current
+            }
+
+            val expanded = prefs[Keys.EXPANDED_SECTIONS]?.toMutableSet() ?: mutableSetOf()
+            if (expanded.remove(cleanedOld)) {
+                expanded.add(cleanedNew)
+                prefs[Keys.EXPANDED_SECTIONS] = expanded
+            }
+
+            val assignments = decodeAssignments(prefs[Keys.BOT_SECTION_ASSIGNMENTS]).mapValues { (_, v) ->
+                if (v == cleanedOld) cleanedNew else v
+            }
+            prefs[Keys.BOT_SECTION_ASSIGNMENTS] = encodeAssignments(assignments)
+
+            val workflows = decodeWorkflows(prefs[Keys.SECTION_WORKFLOWS]).toMutableMap()
+            val moved = workflows.remove(cleanedOld)
+            if (moved != null) {
+                workflows[cleanedNew] = moved.copy(sectionName = cleanedNew)
+            }
+            prefs[Keys.SECTION_WORKFLOWS] = encodeWorkflows(workflows)
+        }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.workspacePrefsDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setReducedMotion(enabled: Boolean) {
+        context.workspacePrefsDataStore.edit { it[Keys.REDUCED_MOTION] = enabled }
+    }
+
+    suspend fun setAutoScrollStreaming(enabled: Boolean) {
+        context.workspacePrefsDataStore.edit { it[Keys.AUTO_SCROLL_STREAMING] = enabled }
+    }
+
     suspend fun toggleSectionExpanded(name: String) {
         context.workspacePrefsDataStore.edit { prefs ->
             val current = prefs[Keys.EXPANDED_SECTIONS]?.toMutableSet() ?: mutableSetOf()
@@ -180,6 +288,43 @@ class PreferencesRepository(private val context: Context) {
             val obj = JSONObject()
             map.forEach { (k, v) -> obj.put(k, v) }
             return obj.toString()
+        }
+
+        fun decodeWorkflows(raw: String?): Map<String, SectionWorkflow> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val root = JSONObject(raw)
+                val map = linkedMapOf<String, SectionWorkflow>()
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val item = root.optJSONObject(key) ?: continue
+                    val sectionName = item.optString("sectionName").ifBlank { key }.trim()
+                    if (sectionName.isEmpty()) continue
+                    map[sectionName] = SectionWorkflow(
+                        sectionName = sectionName,
+                        description = item.optString("description").trim(),
+                        workflowInstruction = item.optString("workflowInstruction").trim(),
+                        defaultEndpointId = item.optString("defaultEndpointId").trim().takeIf { it.isNotEmpty() }
+                    )
+                }
+                map.toMap()
+            }.getOrDefault(emptyMap())
+        }
+
+        fun encodeWorkflows(map: Map<String, SectionWorkflow>): String {
+            val root = JSONObject()
+            map.forEach { (key, wf) ->
+                val obj = JSONObject()
+                obj.put("sectionName", wf.sectionName)
+                obj.put("description", wf.description)
+                obj.put("workflowInstruction", wf.workflowInstruction)
+                if (!wf.defaultEndpointId.isNullOrBlank()) {
+                    obj.put("defaultEndpointId", wf.defaultEndpointId)
+                }
+                root.put(key, obj)
+            }
+            return root.toString()
         }
     }
 }

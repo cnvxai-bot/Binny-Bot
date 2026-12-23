@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import com.example.domain.model.BotMemory
 import com.example.domain.model.BotThread
+import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ToolCallRequest
 import com.example.domain.model.ToolExecutionResult
 import com.example.domain.model.resolveBotSection
@@ -21,9 +22,22 @@ object AgentToolProtocol {
         workspaceListing: String,
         existingBots: List<BotThread>,
         allowSpawningAndHelpers: Boolean = true,
-        customSections: Set<String> = emptySet()
+        customSections: Set<String> = emptySet(),
+        sectionWorkflow: SectionWorkflow? = null
     ): String = buildString {
         appendLine(baseInstruction.trim())
+        if (sectionWorkflow != null &&
+            (sectionWorkflow.description.isNotBlank() || sectionWorkflow.workflowInstruction.isNotBlank())
+        ) {
+            appendLine()
+            appendLine("## Assigned Workspace Section Workflow (${sectionWorkflow.sectionName})")
+            if (sectionWorkflow.description.isNotBlank()) {
+                appendLine("Purpose: ${sectionWorkflow.description}")
+            }
+            if (sectionWorkflow.workflowInstruction.isNotBlank()) {
+                appendLine("Workflow directive: ${sectionWorkflow.workflowInstruction}")
+            }
+        }
         appendLine()
         appendLine("## Persistent Identity & Memory ($botTitle)")
         appendLine("You operate in ONE ongoing thread with persistent memory, history, and a live sandboxed computer.")

@@ -55,6 +55,12 @@ interface WorkspaceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<ChatMessageEntity>)
 
+    @Query("SELECT * FROM chat_messages WHERE id = :messageId LIMIT 1")
+    suspend fun getMessageById(messageId: Long): ChatMessageEntity?
+
+    @Query("UPDATE chat_messages SET content = :content, actionLabel = :actionLabel WHERE id = :messageId")
+    suspend fun updateMessageContentAndAction(messageId: Long, content: String, actionLabel: String?)
+
     @Query("DELETE FROM chat_messages WHERE threadId = :threadId")
     suspend fun clearThreadMessages(threadId: String)
 

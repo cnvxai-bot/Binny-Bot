@@ -20,17 +20,23 @@ import com.example.domain.model.ApkInspectionReport
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
+import com.example.domain.model.BotReplyTransformMode
 import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
+import com.example.domain.model.EngineSource
 import com.example.domain.model.FileScope
+import com.example.domain.model.GEMINI_OVERRIDE_PREFIX
 import com.example.domain.model.GeminiModelTier
 import com.example.domain.model.InstalledAppInfo
+import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.ToolExecutionLog
 import com.example.domain.model.WorkspaceFileEntry
+import com.example.domain.model.resolveBotEngine
+import com.example.domain.model.resolveBotSection
 import com.example.domain.validation.EndpointValidationResult
 import com.example.domain.validation.EndpointValidator
 import java.io.File
@@ -66,6 +72,13 @@ sealed interface AiStreamState {
     ) : AiStreamState
     data class Error(val threadId: String, val message: String) : AiStreamState
 }
+
+data class MessageTransformState(
+    val messageId: Long,
+    val mode: BotReplyTransformMode,
+    val statusLabel: String,
+    val partialText: String = ""
+)
 
 data class HexEditorFileState(
     val filePath: String,
@@ -144,6 +157,31 @@ val OPEN_AI_PRESETS = listOf(
         baseUrl = "http://127.0.0.1:1234/v1",
         defaultModel = "local-model",
         timeoutMs = "60000"
+    ),
+    OpenAiPreset(
+        label = "DeepSeek",
+        defaultName = "DeepSeek API",
+        baseUrl = "https://api.deepseek.com/v1",
+        defaultModel = "deepseek-chat"
+    ),
+    OpenAiPreset(
+        label = "Together",
+        defaultName = "Together AI",
+        baseUrl = "https://api.together.xyz/v1",
+        defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+    ),
+    OpenAiPreset(
+        label = "Mistral",
+        defaultName = "Mistral API",
+        baseUrl = "https://api.mistral.ai/v1",
+        defaultModel = "mistral-small-latest"
+    ),
+    OpenAiPreset(
+        label = "vLLM",
+        defaultName = "Local vLLM",
+        baseUrl = "http://127.0.0.1:8000/v1",
+        defaultModel = "Qwen/Qwen2.5-Coder-7B-Instruct",
+        timeoutMs = "60000"
     )
 )
 
@@ -196,6 +234,7 @@ data class WorkspaceUiState(
     val activeEngineLabel: String = GeminiModelTier.HYDROGEN_BALANCED.displayName,
     val activeEndpointDisplayUrl: String = "gemini://${GeminiModelTier.HYDROGEN_BALANCED.modelId}",
     val activeEndpointIsCustom: Boolean = false,
+    val activeEngineSource: EngineSource = EngineSource.GLOBAL_DEFAULT,
     val aiState: AiStreamState = AiStreamState.Idle,
     val isTriageRunning: Boolean = false,
     val attachedImageBitmap: Bitmap? = null,
@@ -211,6 +250,12 @@ data class WorkspaceUiState(
     val customSections: Set<String> = emptySet(),
     val expandedSections: Set<String> = emptySet(),
     val botSectionAssignments: Map<String, String> = emptyMap(),
+    val botEndpointAssignments: Map<String, String> = emptyMap(),
+    val sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
+    val hapticsEnabled: Boolean = true,
+    val reducedMotion: Boolean = false,
+    val autoScrollStreaming: Boolean = true,
+    val messageTransformState: MessageTransformState? = null,
     val endpointForm: EndpointFormState = EndpointFormState(),
     val activityFeed: List<WorkspaceActivityEvent> = emptyList()
 )
@@ -237,6 +282,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val isSearchVisibleFlow = MutableStateFlow(false)
     private val aiStateFlow = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
     private val isTriageRunningFlow = MutableStateFlow(false)
+    private val messageTransformFlow = MutableStateFlow<MessageTransformState?>(null)
     private val attachedImageFlow = MutableStateFlow<Bitmap?>(null)
     private val attachedApkFlow = MutableStateFlow<ApkInspectionReport?>(null)
     private val isInspectingApkFlow = MutableStateFlow(false)
@@ -321,8 +367,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         coreDataFlow,
         interactiveUiFlow,
         apkUiFlow,
-        agentExtrasFlow
-    ) { core, interactive, apkUi, extras ->
+        agentExtrasFlow,
+        messageTransformFlow
+    ) { core, interactive, apkUi, extras, transformState ->
         val styledThreads = core.threads.map { thread ->
             val style = if (thread.id in core.prefs.flatBotIds) {
                 BotAvatarStyle.FLAT
@@ -330,9 +377,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 BotAvatarStyle.PLUSH
             }
             val assignedSection = core.prefs.botSectionAssignments[thread.id]
+            val assignedEndpointId = core.prefs.botEndpointAssignments[thread.id]
             thread.copy(
                 avatarStyle = style,
-                assignedSection = assignedSection
+                assignedSection = assignedSection,
+                assignedEndpointId = assignedEndpointId
             )
         }
         val q = interactive.query.trim().lowercase()
@@ -348,16 +397,27 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val active = styledThreads.find { it.id == core.prefs.activeThreadId }
             ?: styledThreads.firstOrNull()
 
-        val activeOpenAi = core.prefs.activeOpenAiEndpointId?.let { id ->
+        val globalActiveOpenAi = core.prefs.activeOpenAiEndpointId?.let { id ->
             core.endpoints.find { it.id == id && it.type == EndpointType.OPENAI_COMPATIBLE }
         }
-        val engineLabel = if (activeOpenAi != null) {
-            "${activeOpenAi.name} · ${activeOpenAi.modelName}"
+        val resolvedActiveEngine = if (active != null) {
+            resolveBotEngine(
+                thread = active,
+                endpoints = core.endpoints,
+                sectionWorkflows = core.prefs.sectionWorkflows,
+                customSections = core.prefs.customSections,
+                globalActiveOpenAiId = globalActiveOpenAi?.id,
+                globalGeminiTier = core.prefs.preferredModelTier
+            )
+        } else null
+
+        val engineLabel = resolvedActiveEngine?.displayLabel ?: if (globalActiveOpenAi != null) {
+            "${globalActiveOpenAi.name} · ${globalActiveOpenAi.modelName}"
         } else {
             core.prefs.preferredModelTier.displayName
         }
-        val endpointDisplayUrl = if (activeOpenAi != null) {
-            formatChatCompletionsDisplayUrl(activeOpenAi.baseUrl)
+        val endpointDisplayUrl = resolvedActiveEngine?.displayUrl ?: if (globalActiveOpenAi != null) {
+            formatChatCompletionsDisplayUrl(globalActiveOpenAi.baseUrl)
         } else {
             "gemini://${core.prefs.preferredModelTier.modelId}"
         }
@@ -373,11 +433,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             isSearchVisible = interactive.searchVisible,
             searchQuery = interactive.query,
             preferredModelTier = core.prefs.preferredModelTier,
-            activeOpenAiEndpointId = activeOpenAi?.id,
-            activeOpenAiEndpoint = activeOpenAi,
+            activeOpenAiEndpointId = globalActiveOpenAi?.id,
+            activeOpenAiEndpoint = resolvedActiveEngine?.openAiEndpoint ?: globalActiveOpenAi,
             activeEngineLabel = engineLabel,
             activeEndpointDisplayUrl = endpointDisplayUrl,
-            activeEndpointIsCustom = activeOpenAi != null,
+            activeEndpointIsCustom = resolvedActiveEngine?.isCustomOpenAi ?: (globalActiveOpenAi != null),
+            activeEngineSource = resolvedActiveEngine?.source ?: EngineSource.GLOBAL_DEFAULT,
             aiState = interactive.aiState,
             isTriageRunning = interactive.triageRunning,
             attachedImageBitmap = interactive.bitmap,
@@ -393,6 +454,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             customSections = core.prefs.customSections,
             expandedSections = core.prefs.expandedSections,
             botSectionAssignments = core.prefs.botSectionAssignments,
+            botEndpointAssignments = core.prefs.botEndpointAssignments,
+            sectionWorkflows = core.prefs.sectionWorkflows,
+            hapticsEnabled = core.prefs.hapticsEnabled,
+            reducedMotion = core.prefs.reducedMotion,
+            autoScrollStreaming = core.prefs.autoScrollStreaming,
+            messageTransformState = transformState,
             endpointForm = extras.endpointForm,
             activityFeed = extras.activity
         )
@@ -593,8 +660,16 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             questionText
         }
 
-        val tier = uiState.value.preferredModelTier
-        val activeOpenAi = uiState.value.activeOpenAiEndpoint
+        val resolvedEngine = resolveBotEngine(
+            thread = thread,
+            endpoints = uiState.value.endpoints,
+            sectionWorkflows = uiState.value.sectionWorkflows,
+            customSections = uiState.value.customSections,
+            globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
+            globalGeminiTier = uiState.value.preferredModelTier
+        )
+        val tier = resolvedEngine.geminiTier
+        val activeOpenAi = resolvedEngine.openAiEndpoint
         val providerLabel = activeOpenAi?.name ?: "Gemini"
 
         attachedImageFlow.value = null
@@ -635,6 +710,84 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun editBotMessage(messageId: Long, newContent: String) {
+        val thread = uiState.value.activeThread ?: return
+        val cleaned = newContent.trim()
+        if (cleaned.isEmpty()) {
+            _toastEvents.tryEmit("Message cannot be empty")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateBotMessage(
+                messageId = messageId,
+                threadId = thread.id,
+                newContent = cleaned
+            )
+            _toastEvents.tryEmit("Message updated")
+        }
+    }
+
+    fun refineBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.REFINE)
+
+    fun rephraseBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.REPHRASE)
+
+    fun explainBotMessageReasoning(message: ChatMessage) =
+        runBotReplyTransform(message, BotReplyTransformMode.EXPLAIN_REASONING)
+
+    private fun runBotReplyTransform(message: ChatMessage, mode: BotReplyTransformMode) {
+        val thread = uiState.value.activeThread ?: return
+        if (messageTransformFlow.value != null) {
+            _toastEvents.tryEmit("Already updating a reply…")
+            return
+        }
+        val resolvedEngine = resolveBotEngine(
+            thread = thread,
+            endpoints = uiState.value.endpoints,
+            sectionWorkflows = uiState.value.sectionWorkflows,
+            customSections = uiState.value.customSections,
+            globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
+            globalGeminiTier = uiState.value.preferredModelTier
+        )
+        messageTransformFlow.value = MessageTransformState(
+            messageId = message.id,
+            mode = mode,
+            statusLabel = mode.statusLabel,
+            partialText = ""
+        )
+        viewModelScope.launch {
+            try {
+                repository.transformBotMessage(
+                    thread = thread,
+                    message = message,
+                    mode = mode,
+                    modelTier = resolvedEngine.geminiTier,
+                    activeOpenAiEndpoint = resolvedEngine.openAiEndpoint,
+                    onStreamingUpdate = { partial ->
+                        messageTransformFlow.value = MessageTransformState(
+                            messageId = message.id,
+                            mode = mode,
+                            statusLabel = mode.statusLabel,
+                            partialText = partial
+                        )
+                    }
+                )
+                val toast = when (mode) {
+                    BotReplyTransformMode.REFINE -> "Reply refined"
+                    BotReplyTransformMode.REPHRASE -> "Reply rephrased"
+                    BotReplyTransformMode.EXPLAIN_REASONING -> "Reasoning trace updated"
+                }
+                _toastEvents.tryEmit(toast)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Bot reply transform (${mode.name}) failed", e)
+                _toastEvents.tryEmit(e.localizedMessage ?: "Failed to update reply")
+            } finally {
+                messageTransformFlow.value = null
+            }
+        }
+    }
+
     fun runStructuredTriage(customSnippet: String? = null) {
         val thread = uiState.value.activeThread ?: return
         if (isTriageRunningFlow.value) return
@@ -654,7 +807,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             baseContext
         }
 
-        val activeOpenAi = uiState.value.activeOpenAiEndpoint
+        val resolvedEngine = resolveBotEngine(
+            thread = thread,
+            endpoints = uiState.value.endpoints,
+            sectionWorkflows = uiState.value.sectionWorkflows,
+            customSections = uiState.value.customSections,
+            globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
+            globalGeminiTier = uiState.value.preferredModelTier
+        )
+        val activeOpenAi = resolvedEngine.openAiEndpoint
         val providerLabel = activeOpenAi?.name ?: "Gemini"
         isTriageRunningFlow.value = true
         viewModelScope.launch {
@@ -662,7 +823,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val result = repository.runStructuredTriage(
                     thread = thread,
                     snippetContext = contextText,
-                    modelTier = uiState.value.preferredModelTier,
+                    modelTier = resolvedEngine.geminiTier,
                     activeOpenAiEndpoint = activeOpenAi
                 )
                 recordActivity(
@@ -791,6 +952,121 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun assignEndpointToBot(threadId: String, endpointId: String?) {
+        viewModelScope.launch {
+            repository.setBotEndpointAssignment(threadId, endpointId)
+            val botName = uiState.value.threads.find { it.id == threadId }?.title ?: "Bot"
+            val label = when {
+                endpointId.isNullOrBlank() -> "Inherited default"
+                endpointId.startsWith(GEMINI_OVERRIDE_PREFIX) -> {
+                    val tierName = endpointId.removePrefix(GEMINI_OVERRIDE_PREFIX)
+                    runCatching { GeminiModelTier.valueOf(tierName).displayName }.getOrDefault("Gemini")
+                }
+                else -> uiState.value.endpoints.find { it.id == endpointId }?.name ?: "Endpoint profile"
+            }
+            recordActivity("Bot Endpoint Routed", "$botName → $label")
+            _toastEvents.tryEmit("$botName routed to $label")
+        }
+    }
+
+    fun assignEndpointToBots(endpointId: String, threadIds: Set<String>) {
+        viewModelScope.launch {
+            val allThreads = uiState.value.threads
+            allThreads.forEach { bot ->
+                val currentlyAssigned = uiState.value.botEndpointAssignments[bot.id] == endpointId
+                val shouldAssign = bot.id in threadIds
+                if (shouldAssign && !currentlyAssigned) {
+                    repository.setBotEndpointAssignment(bot.id, endpointId)
+                } else if (!shouldAssign && currentlyAssigned) {
+                    repository.setBotEndpointAssignment(bot.id, null)
+                }
+            }
+            val epName = uiState.value.endpoints.find { it.id == endpointId }?.name ?: "profile"
+            _toastEvents.tryEmit("Updated bot routes for $epName")
+        }
+    }
+
+    fun upsertSectionWorkflow(workflow: SectionWorkflow) {
+        val cleaned = workflow.sectionName.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            repository.upsertSectionWorkflow(workflow)
+            recordActivity("Workflow Updated", "Configured routing for \"$cleaned\"")
+            _toastEvents.tryEmit("Saved workflow for \"$cleaned\"")
+        }
+    }
+
+    fun renameCustomSection(oldName: String, newName: String) {
+        val cleanedNew = newName.trim()
+        if (cleanedNew.isEmpty()) {
+            _toastEvents.tryEmit("Section name cannot be empty")
+            return
+        }
+        viewModelScope.launch {
+            repository.renameCustomSection(oldName, cleanedNew)
+            recordActivity("Section Renamed", "\"$oldName\" → \"$cleanedNew\"")
+            _toastEvents.tryEmit("Renamed to \"$cleanedNew\"")
+        }
+    }
+
+    fun duplicateEndpoint(endpoint: EndpointConfig) {
+        viewModelScope.launch {
+            val copy = endpoint.copy(
+                id = "ep-${UUID.randomUUID().toString().take(6)}",
+                name = "${endpoint.name.take(40)} Copy",
+                hasApiKey = false,
+                lastProbeSuccess = null,
+                lastProbeStatus = "Cloned profile • Add API key if required",
+                lastLatencyMs = null,
+                lastCheckedAt = null
+            )
+            repository.saveEndpoint(config = copy)
+            recordActivity("Profile Duplicated", "Created ${copy.name}")
+            _toastEvents.tryEmit("Duplicated ${endpoint.name}")
+        }
+    }
+
+    fun probeAllEndpoints() {
+        val all = uiState.value.endpoints
+        if (all.isEmpty()) {
+            _toastEvents.tryEmit("No saved endpoints to probe")
+            return
+        }
+        viewModelScope.launch {
+            endpointFormFlow.value = endpointFormFlow.value.copy(isProbing = true)
+            var reachable = 0
+            all.forEach { ep ->
+                val result = repository.probeAndRecordEndpoint(ep)
+                if (result.isReachable) reachable++
+            }
+            val msg = "Probed ${all.size} endpoints · $reachable reachable"
+            endpointFormFlow.value = endpointFormFlow.value.copy(
+                isProbing = false,
+                probeBanner = msg
+            )
+            recordActivity("Health Check Complete", msg, isError = reachable == 0)
+            _toastEvents.tryEmit(msg)
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setHapticsEnabled(enabled)
+        }
+    }
+
+    fun setReducedMotion(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setReducedMotion(enabled)
+        }
+    }
+
+    fun setAutoScrollStreaming(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAutoScrollStreaming(enabled)
+        }
+    }
+
     fun addCustomSection(name: String) {
         val cleaned = name.trim()
         if (cleaned.isEmpty()) {
@@ -840,7 +1116,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         accentHex: Long,
         systemInstruction: String,
         avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
-        sectionName: String? = null
+        sectionName: String? = null,
+        assignedEndpointId: String? = null
     ) {
         if (title.isBlank()) {
             _toastEvents.tryEmit("Bot name is required")
@@ -856,7 +1133,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     "You are $title, a specialized reverse engineering assistant in BinnyLab."
                 },
                 avatarStyle = avatarStyle,
-                sectionName = sectionName
+                sectionName = sectionName,
+                assignedEndpointId = assignedEndpointId
             )
             repository.setActiveThreadId(created.id)
             recordActivity("New Specialist Created", "Added ${created.title} (${created.roleLabel})")

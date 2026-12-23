@@ -78,7 +78,14 @@ fun WorkspaceScreen(
     onToggleSectionExpanded: (String) -> Unit,
     onAddCustomSection: (String) -> Unit,
     onDeleteCustomSection: (String) -> Unit,
-    onMoveBotToSection: (String, String) -> Unit
+    onMoveBotToSection: (String, String) -> Unit,
+    onAssignEndpointToBot: (String, String?) -> Unit = { _, _ -> },
+    onUpsertSectionWorkflow: (com.example.domain.model.SectionWorkflow) -> Unit = {},
+    onRenameCustomSection: (String, String) -> Unit = { _, _ -> },
+    onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
+    onRefineBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onRephraseBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
+    onExplainBotReasoning: (com.example.domain.model.ChatMessage) -> Unit = {}
 ) {
     var showNotifications by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
@@ -153,6 +160,13 @@ fun WorkspaceScreen(
                             onAddCustomSection = onAddCustomSection,
                             onDeleteCustomSection = onDeleteCustomSection,
                             onMoveBotToSection = onMoveBotToSection,
+                            endpoints = uiState.endpoints,
+                            sectionWorkflows = uiState.sectionWorkflows,
+                            globalActiveOpenAiId = uiState.activeOpenAiEndpointId,
+                            globalGeminiTier = uiState.preferredModelTier,
+                            onAssignEndpointToBot = onAssignEndpointToBot,
+                            onUpsertSectionWorkflow = onUpsertSectionWorkflow,
+                            onRenameCustomSection = onRenameCustomSection,
                             modifier = Modifier.width(320.dp),
                             thinkingThreadId = thinkingThreadId
                         )
@@ -200,7 +214,13 @@ fun WorkspaceScreen(
                         onRunTriage = { onRunTriage(null) },
                         onClearThread = onClearActiveThread,
                         onSendMessage = onSendMessage,
-                        onDismissError = onDismissError
+                        onDismissError = onDismissError,
+                        autoScrollStreaming = uiState.autoScrollStreaming,
+                        messageTransformState = uiState.messageTransformState,
+                        onEditBotMessage = onEditBotMessage,
+                        onRefineBotMessage = onRefineBotMessage,
+                        onRephraseBotMessage = onRephraseBotMessage,
+                        onExplainBotReasoning = onExplainBotReasoning
                     )
                 }
             }
@@ -266,6 +286,13 @@ fun WorkspaceScreen(
                             onAddCustomSection = onAddCustomSection,
                             onDeleteCustomSection = onDeleteCustomSection,
                             onMoveBotToSection = onMoveBotToSection,
+                            endpoints = uiState.endpoints,
+                            sectionWorkflows = uiState.sectionWorkflows,
+                            globalActiveOpenAiId = uiState.activeOpenAiEndpointId,
+                            globalGeminiTier = uiState.preferredModelTier,
+                            onAssignEndpointToBot = onAssignEndpointToBot,
+                            onUpsertSectionWorkflow = onUpsertSectionWorkflow,
+                            onRenameCustomSection = onRenameCustomSection,
                             thinkingThreadId = drawerThinkingThreadId
                         )
                     }
@@ -307,7 +334,13 @@ fun WorkspaceScreen(
                     onRunTriage = { onRunTriage(null) },
                     onClearThread = onClearActiveThread,
                     onSendMessage = onSendMessage,
-                    onDismissError = onDismissError
+                    onDismissError = onDismissError,
+                    autoScrollStreaming = uiState.autoScrollStreaming,
+                    messageTransformState = uiState.messageTransformState,
+                    onEditBotMessage = onEditBotMessage,
+                    onRefineBotMessage = onRefineBotMessage,
+                    onRephraseBotMessage = onRephraseBotMessage,
+                    onExplainBotReasoning = onExplainBotReasoning
                 )
             }
         }
@@ -402,6 +435,16 @@ fun WorkspaceScreen(
             },
             onMoveToSection = { targetSection ->
                 onMoveBotToSection(activeThread.id, targetSection)
+            },
+            endpoints = uiState.endpoints,
+            activeEngineLabel = uiState.activeEngineLabel,
+            inheritedEndpointLabel = if (uiState.activeOpenAiEndpointId != null) {
+                uiState.endpoints.find { it.id == uiState.activeOpenAiEndpointId }?.name ?: uiState.preferredModelTier.displayName
+            } else {
+                uiState.preferredModelTier.displayName
+            },
+            onAssignEndpoint = { epId ->
+                onAssignEndpointToBot(activeThread.id, epId)
             },
             onUpdateProfile = { title, role, shape, accent, instruction, style ->
                 onUpdateBotProfile(activeThread.id, title, role, shape, accent, instruction, style)

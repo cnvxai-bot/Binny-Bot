@@ -20,6 +20,7 @@ import com.example.data.network.EndpointProbeResult
 import com.example.data.network.EndpointProbeService
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotMemory
+import com.example.domain.model.BotReplyTransformMode
 import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
 import com.example.domain.model.ChatMessage
@@ -28,10 +29,14 @@ import com.example.domain.model.EndpointType
 import com.example.domain.model.FileScope
 import com.example.domain.model.GeminiModelTier
 import com.example.domain.model.MessageSenderType
+import com.example.domain.model.MessageThinkingHelper
+import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.StructuredTriageResult
 import com.example.domain.model.ToolExecutionLog
 import com.example.domain.model.WorkspaceFileEntry
+import com.example.domain.model.resolveBotEngine
+import com.example.domain.model.resolveBotSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -132,9 +137,37 @@ class WorkspaceRepository(
         prefsRepo.setBotSectionAssignment(threadId, cleaned)
     }
 
+    suspend fun setBotEndpointAssignment(threadId: String, endpointId: String?) {
+        prefsRepo.setBotEndpointAssignment(threadId, endpointId)
+    }
+
+    suspend fun upsertSectionWorkflow(workflow: SectionWorkflow) {
+        val cleaned = workflow.sectionName.trim()
+        if (cleaned.isEmpty()) return
+        if (cleaned != com.example.domain.model.WorkspaceSections.UNASSIGNED &&
+            cleaned !in com.example.domain.model.WorkspaceSections.BUILT_IN
+        ) {
+            prefsRepo.addCustomSection(cleaned)
+        }
+        prefsRepo.upsertSectionWorkflow(workflow)
+    }
+
+    suspend fun renameCustomSection(oldName: String, newName: String) {
+        prefsRepo.renameCustomSection(oldName, newName)
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) = prefsRepo.setHapticsEnabled(enabled)
+
+    suspend fun setReducedMotion(enabled: Boolean) = prefsRepo.setReducedMotion(enabled)
+
+    suspend fun setAutoScrollStreaming(enabled: Boolean) = prefsRepo.setAutoScrollStreaming(enabled)
+
     suspend fun addCustomSection(name: String) = prefsRepo.addCustomSection(name)
 
-    suspend fun deleteCustomSection(name: String) = prefsRepo.deleteCustomSection(name)
+    suspend fun deleteCustomSection(name: String) {
+        prefsRepo.deleteCustomSection(name)
+        prefsRepo.deleteSectionWorkflow(name)
+    }
 
     suspend fun toggleSectionExpanded(name: String) = prefsRepo.toggleSectionExpanded(name)
 
@@ -235,7 +268,8 @@ class WorkspaceRepository(
         systemInstruction: String,
         initialMessage: String? = null,
         avatarStyle: com.example.domain.model.BotAvatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH,
-        sectionName: String? = null
+        sectionName: String? = null,
+        assignedEndpointId: String? = null
     ): BotThread {
         val id = title.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
@@ -245,6 +279,7 @@ class WorkspaceRepository(
         val currentCount = dao.getThreadCount()
         val preview = initialMessage?.replace('\n', ' ')?.take(48) ?: "No messages yet"
         val cleanedSection = sectionName?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanedEndpoint = assignedEndpointId?.trim()?.takeIf { it.isNotEmpty() }
         val bot = BotThread(
             id = id,
             title = title.trim(),
@@ -258,12 +293,16 @@ class WorkspaceRepository(
             lastPreview = preview,
             sortOrder = currentCount + 1,
             avatarStyle = avatarStyle,
-            assignedSection = cleanedSection
+            assignedSection = cleanedSection,
+            assignedEndpointId = cleanedEndpoint
         )
         dao.upsertThread(bot.toEntity())
         prefsRepo.setBotAvatarStyle(bot.id, avatarStyle)
         if (cleanedSection != null) {
             moveBotToSection(bot.id, cleanedSection)
+        }
+        if (cleanedEndpoint != null) {
+            prefsRepo.setBotEndpointAssignment(bot.id, cleanedEndpoint)
         }
         if (!initialMessage.isNullOrBlank()) {
             dao.insertMessage(
@@ -316,13 +355,21 @@ class WorkspaceRepository(
         var finalReply = ""
 
         val currentPrefs = prefsRepo.preferences.first()
+        val resolvedSectionName = resolveBotSection(
+            thread.copy(assignedSection = currentPrefs.botSectionAssignments[thread.id]),
+            currentPrefs.customSections
+        )
+        val activeWorkflow = currentPrefs.sectionWorkflows[resolvedSectionName]
         for (step in 0 until MAX_TOOL_STEPS) {
             val memories = dao.getMemoriesSnapshot(thread.id).map { it.toDomain() }
             val workspaceListing = withContext(Dispatchers.IO) {
                 fileWorkspace.buildCompactListing(thread.id)
             }
             val existingBots = threads.first().map { b ->
-                b.copy(assignedSection = currentPrefs.botSectionAssignments[b.id])
+                b.copy(
+                    assignedSection = currentPrefs.botSectionAssignments[b.id],
+                    assignedEndpointId = currentPrefs.botEndpointAssignments[b.id]
+                )
             }
             val augmentedSystem = AgentToolProtocol.buildAugmentedSystemInstruction(
                 baseInstruction = thread.systemInstruction,
@@ -331,7 +378,8 @@ class WorkspaceRepository(
                 workspaceListing = workspaceListing,
                 existingBots = existingBots,
                 allowSpawningAndHelpers = true,
-                customSections = currentPrefs.customSections
+                customSections = currentPrefs.customSections,
+                sectionWorkflow = activeWorkflow
             )
 
             val rawReply = invokeModelStream(
@@ -342,11 +390,12 @@ class WorkspaceRepository(
                 modelTier = modelTier,
                 activeOpenAiEndpoint = activeOpenAiEndpoint,
                 onPartialText = { partial ->
-                    val cleaned = AgentToolProtocol.stripToolCallTags(partial)
-                    if (cleaned.isNotEmpty()) {
-                        onStreamingUpdate(cleaned, null)
-                    } else {
-                        onStreamingUpdate("", "Preparing tool action…")
+                    val toolStripped = AgentToolProtocol.stripToolCallTags(partial)
+                    val parsed = MessageThinkingHelper.extractThinkingFromRaw(toolStripped)
+                    when {
+                        parsed.visibleContent.isNotEmpty() -> onStreamingUpdate(parsed.visibleContent, null)
+                        parsed.isInsideUnclosedThink -> onStreamingUpdate("", "Reasoning…")
+                        else -> onStreamingUpdate("", "Preparing tool action…")
                     }
                 }
             )
@@ -430,21 +479,124 @@ class WorkspaceRepository(
             }
         }
 
+        val parsedFinal = MessageThinkingHelper.extractThinkingFromRaw(finalReply)
+        val storedContent = parsedFinal.visibleContent.ifBlank { finalReply }
+        val encodedThinking = MessageThinkingHelper.encodeThinkingAction(parsedFinal.thinkingText)
         val botMsg = ChatMessage(
             threadId = thread.id,
             senderType = MessageSenderType.BOT,
             senderName = thread.title,
             accentHex = thread.accentHex,
-            content = finalReply,
+            content = storedContent,
             isMonospace = false,
+            actionLabel = encodedThinking,
             createdAt = System.currentTimeMillis()
         )
         dao.insertMessage(botMsg.toEntity())
         dao.updateThreadPreview(
             thread.id,
-            finalReply.replace('\n', ' ').take(48),
+            storedContent.replace('\n', ' ').take(48),
             formatCurrentTime()
         )
+    }
+
+    suspend fun updateBotMessage(
+        messageId: Long,
+        threadId: String,
+        newContent: String
+    ) {
+        val cleaned = newContent.trim()
+        if (cleaned.isEmpty()) return
+        val existing = dao.getMessageById(messageId) ?: return
+        dao.updateMessageContentAndAction(
+            messageId = messageId,
+            content = cleaned,
+            actionLabel = existing.actionLabel
+        )
+        val latest = dao.getMessagesSnapshot(threadId).lastOrNull()
+        if (latest?.id == messageId) {
+            dao.updateThreadPreview(
+                threadId = threadId,
+                preview = cleaned.replace('\n', ' ').take(48),
+                timestampLabel = formatCurrentTime()
+            )
+        }
+    }
+
+    suspend fun transformBotMessage(
+        thread: BotThread,
+        message: ChatMessage,
+        mode: BotReplyTransformMode,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?,
+        onStreamingUpdate: (String) -> Unit
+    ): String {
+        val systemInstruction = when (mode) {
+            BotReplyTransformMode.REFINE ->
+                "You are refining an existing assistant reply for ${thread.title}. " +
+                    "Improve technical accuracy, clarity, and structure while preserving all facts, code blocks, commands, offsets, and symbols. " +
+                    "Return only the refined reply text with no meta-commentary."
+            BotReplyTransformMode.REPHRASE ->
+                "You are rephrasing an existing assistant reply for ${thread.title}. " +
+                    "Rewrite it in clearer, smoother, more readable phrasing while keeping every technical detail, code snippet, and conclusion intact. " +
+                    "Return only the rephrased reply text with no meta-commentary."
+            BotReplyTransformMode.EXPLAIN_REASONING ->
+                "Provide a concise, factual step-by-step reasoning summary explaining how an assistant arrives at the given reply. " +
+                    "Use short bullet points covering key assumptions, technical checks, and conclusions. Keep it under 180 words."
+        }
+        val userPrompt = when (mode) {
+            BotReplyTransformMode.REFINE -> "Refine and sharpen this reply:\n\n${message.content}"
+            BotReplyTransformMode.REPHRASE -> "Rephrase this reply clearly while keeping all technical details:\n\n${message.content}"
+            BotReplyTransformMode.EXPLAIN_REASONING -> "Explain the concise technical reasoning behind this reply:\n\n${message.content}"
+        }
+
+        val rawResult = invokeModelStream(
+            systemInstruction = systemInstruction,
+            history = emptyList(),
+            userPrompt = userPrompt,
+            attachedBitmap = null,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint,
+            onPartialText = { partial ->
+                val parsed = MessageThinkingHelper.extractThinkingFromRaw(partial)
+                if (parsed.visibleContent.isNotEmpty()) {
+                    onStreamingUpdate(parsed.visibleContent)
+                }
+            }
+        )
+
+        val parsed = MessageThinkingHelper.extractThinkingFromRaw(rawResult)
+        val output = parsed.visibleContent.ifBlank { rawResult.trim() }
+        if (output.isBlank()) {
+            throw IllegalStateException("Model returned an empty response.")
+        }
+
+        val existing = dao.getMessageById(message.id)
+        if (mode == BotReplyTransformMode.EXPLAIN_REASONING) {
+            dao.updateMessageContentAndAction(
+                messageId = message.id,
+                content = existing?.content ?: message.content,
+                actionLabel = MessageThinkingHelper.encodeThinkingAction(output)
+            )
+        } else {
+            val newActionLabel = parsed.thinkingText?.let(MessageThinkingHelper::encodeThinkingAction)
+                ?: existing?.actionLabel
+                ?: message.actionLabel
+            dao.updateMessageContentAndAction(
+                messageId = message.id,
+                content = output,
+                actionLabel = newActionLabel
+            )
+            val latest = dao.getMessagesSnapshot(thread.id).lastOrNull()
+            if (latest?.id == message.id) {
+                dao.updateThreadPreview(
+                    threadId = thread.id,
+                    preview = output.replace('\n', ' ').take(48),
+                    timestampLabel = formatCurrentTime()
+                )
+            }
+        }
+        return output
     }
 
     private fun buildToolExecutor(
@@ -549,10 +701,27 @@ class WorkspaceRepository(
             .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
             .takeLast(10)
             .toMutableList()
+        val currentPrefs = prefsRepo.preferences.first()
+        val allEndpoints = endpoints.first()
+        val targetWithAssignments = target.copy(
+            assignedSection = currentPrefs.botSectionAssignments[target.id],
+            assignedEndpointId = currentPrefs.botEndpointAssignments[target.id]
+        )
+        val targetSectionName = resolveBotSection(targetWithAssignments, currentPrefs.customSections)
+        val targetWorkflow = currentPrefs.sectionWorkflows[targetSectionName]
+        val resolvedTargetEngine = resolveBotEngine(
+            thread = targetWithAssignments,
+            endpoints = allEndpoints,
+            sectionWorkflows = currentPrefs.sectionWorkflows,
+            customSections = currentPrefs.customSections,
+            globalActiveOpenAiId = activeOpenAiEndpoint?.id ?: currentPrefs.activeOpenAiEndpointId,
+            globalGeminiTier = modelTier
+        )
+
         val scopedExecutor = buildToolExecutor(
-            parentThread = target,
-            modelTier = modelTier,
-            activeOpenAiEndpoint = activeOpenAiEndpoint
+            parentThread = targetWithAssignments,
+            modelTier = resolvedTargetEngine.geminiTier,
+            activeOpenAiEndpoint = resolvedTargetEngine.openAiEndpoint
         )
 
         var stepPrompt = handoffPrompt
@@ -570,15 +739,17 @@ class WorkspaceRepository(
                 memories = targetMemories,
                 workspaceListing = targetFiles,
                 existingBots = emptyList(),
-                allowSpawningAndHelpers = false
+                allowSpawningAndHelpers = false,
+                customSections = currentPrefs.customSections,
+                sectionWorkflow = targetWorkflow
             )
             val raw = invokeModelStream(
                 systemInstruction = augmentedSystem,
                 history = targetHistory,
                 userPrompt = stepPrompt,
                 attachedBitmap = null,
-                modelTier = modelTier,
-                activeOpenAiEndpoint = activeOpenAiEndpoint,
+                modelTier = resolvedTargetEngine.geminiTier,
+                activeOpenAiEndpoint = resolvedTargetEngine.openAiEndpoint,
                 onPartialText = {}
             )
             val toolCall = AgentToolProtocol.extractToolCall(raw)
@@ -797,6 +968,7 @@ class WorkspaceRepository(
     suspend fun deleteEndpoint(endpointId: String, activeOpenAiEndpointId: String?) {
         credentialStore.deleteApiKey(endpointId)
         dao.deleteEndpointById(endpointId)
+        prefsRepo.clearEndpointReferences(endpointId)
         if (activeOpenAiEndpointId == endpointId) {
             prefsRepo.setActiveOpenAiEndpointId(null)
         }

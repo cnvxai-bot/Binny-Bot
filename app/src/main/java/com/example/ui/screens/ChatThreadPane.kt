@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -79,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -97,9 +104,12 @@ import com.example.domain.model.ChatMessage
 import com.example.domain.model.ExtractedApkBinary
 import com.example.domain.model.MessageSenderType
 import com.example.ui.components.BotAvatar
+import com.example.ui.components.LocalReducedMotion
+import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.viewmodel.AiStreamState
+import com.example.ui.viewmodel.MessageTransformState
 
 @Composable
 fun ChatThreadPane(
@@ -130,19 +140,40 @@ fun ChatThreadPane(
     onClearThread: () -> Unit,
     onSendMessage: (String) -> Unit,
     onDismissError: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoScrollStreaming: Boolean = true,
+    messageTransformState: MessageTransformState? = null,
+    onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
+    onRefineBotMessage: (ChatMessage) -> Unit = {},
+    onRephraseBotMessage: (ChatMessage) -> Unit = {},
+    onExplainBotReasoning: (ChatMessage) -> Unit = {}
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val reducedMotion = LocalReducedMotion.current
+    val haptics = rememberWorkspaceHaptics()
 
     val streamingState = (aiState as? AiStreamState.Streaming)
         ?.takeIf { it.threadId == activeThread?.id }
     val streamingText = streamingState?.partialText
 
-    LaunchedEffect(messages.size, streamingText?.length, streamingState?.statusLabel) {
-        val totalItems = messages.size + if (streamingState != null) 1 else 0
-        if (totalItems > 0) {
-            listState.animateScrollToItem(totalItems)
+    LaunchedEffect(messages.size, reducedMotion) {
+        if (messages.isNotEmpty()) {
+            val targetIndex = messages.size + if (streamingState != null) 1 else 0
+            if (reducedMotion) {
+                listState.scrollToItem(targetIndex)
+            } else {
+                listState.animateScrollToItem(targetIndex)
+            }
+        }
+    }
+
+    LaunchedEffect(streamingText?.length, streamingState?.statusLabel, autoScrollStreaming) {
+        if (!autoScrollStreaming || streamingState == null) return@LaunchedEffect
+        val totalItems = messages.size + 1
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (lastVisible >= totalItems - 3) {
+            listState.scrollToItem(totalItems)
         }
     }
 
@@ -387,7 +418,7 @@ fun ChatThreadPane(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     reverseLayout = false
                 ) {
-                    item(key = "timestamp_header") {
+                    item(key = "timestamp_header", contentType = "timestamp") {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center
@@ -400,16 +431,35 @@ fun ChatThreadPane(
                         }
                     }
 
-                    items(messages, key = { it.id }) { msg ->
+                    items(
+                        items = messages,
+                        key = { it.id },
+                        contentType = { it.senderType.name }
+                    ) { msg ->
+                        val itemAnimModifier = if (reducedMotion) {
+                            Modifier
+                        } else {
+                            Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                fadeOutSpec = tween(durationMillis = 120)
+                            )
+                        }
                         ChatMessageRow(
                             message = msg,
+                            transformState = messageTransformState,
+                            onEditBotMessage = onEditBotMessage,
+                            onRefineBotMessage = onRefineBotMessage,
+                            onRephraseBotMessage = onRephraseBotMessage,
+                            onExplainBotReasoning = onExplainBotReasoning,
                             onDetailsClick = onOpenSettings,
-                            onOpenSpawnedBot = onOpenSpawnedBot
+                            onOpenSpawnedBot = onOpenSpawnedBot,
+                            modifier = itemAnimModifier
                         )
                     }
 
                     if (aiState is AiStreamState.Loading) {
-                        item(key = "ai_loading_indicator") {
+                        item(key = "ai_loading_indicator", contentType = "streaming") {
                             StreamingStatusBubble(
                                 botName = activeThread?.title ?: "Gemini",
                                 text = null,
@@ -417,7 +467,7 @@ fun ChatThreadPane(
                             )
                         }
                     } else if (streamingState != null) {
-                        item(key = "ai_streaming_bubble") {
+                        item(key = "ai_streaming_bubble", contentType = "streaming") {
                             StreamingStatusBubble(
                                 botName = activeThread?.title ?: "Gemini",
                                 text = streamingText,
@@ -427,7 +477,7 @@ fun ChatThreadPane(
                     }
 
                     if (aiState is AiStreamState.Error && aiState.threadId == activeThread?.id) {
-                        item(key = "ai_error_banner") {
+                        item(key = "ai_error_banner", contentType = "error") {
                             AiErrorBanner(
                                 message = aiState.message,
                                 onDismiss = onDismissError
@@ -716,9 +766,28 @@ fun ChatThreadPane(
 
                     val canSend = (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) &&
                         aiState !is AiStreamState.Loading && !isInspectingApk
+                    val sendBg by animateColorAsState(
+                        targetValue = if (canSend) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        animationSpec = if (reducedMotion) tween(0) else tween(180),
+                        label = "send_button_bg"
+                    )
+                    val sendScale by animateFloatAsState(
+                        targetValue = if (canSend) 1f else 0.92f,
+                        animationSpec = if (reducedMotion) {
+                            tween(0)
+                        } else {
+                            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                        },
+                        label = "send_button_scale"
+                    )
                     IconButton(
                         onClick = {
                             if (canSend) {
+                                haptics.tap()
                                 onSendMessage(inputText)
                                 inputText = ""
                             }
@@ -729,14 +798,12 @@ fun ChatThreadPane(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
+                                .graphicsLayer {
+                                    scaleX = sendScale
+                                    scaleY = sendScale
+                                }
                                 .clip(CircleShape)
-                                .background(
-                                    if (canSend) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    }
-                                ),
+                                .background(sendBg),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isTriageRunning) {
@@ -768,14 +835,20 @@ fun ChatThreadPane(
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
+    transformState: MessageTransformState?,
+    onEditBotMessage: (Long, String) -> Unit,
+    onRefineBotMessage: (ChatMessage) -> Unit,
+    onRephraseBotMessage: (ChatMessage) -> Unit,
+    onExplainBotReasoning: (ChatMessage) -> Unit,
     onDetailsClick: () -> Unit,
-    onOpenSpawnedBot: (String) -> Unit
+    onOpenSpawnedBot: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val workspaceColors = LocalWorkspaceColors.current
     when (message.senderType) {
         MessageSenderType.USER -> {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
                 Surface(
@@ -809,44 +882,15 @@ private fun ChatMessageRow(
         }
 
         MessageSenderType.BOT -> {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.widthIn(max = 620.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(message.accentHex))
-                            )
-                            Text(
-                                text = message.senderName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text(
-                            text = message.content,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
+            BotReplyBubble(
+                message = message,
+                transformState = transformState,
+                onEditMessage = onEditBotMessage,
+                onRefineMessage = onRefineBotMessage,
+                onRephraseMessage = onRephraseBotMessage,
+                onExplainReasoning = onExplainBotReasoning,
+                modifier = modifier
+            )
         }
 
         MessageSenderType.STATUS_CARD, MessageSenderType.ANALYSIS_CARD -> {

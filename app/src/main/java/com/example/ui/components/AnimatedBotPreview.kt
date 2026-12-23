@@ -33,17 +33,21 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -78,7 +82,8 @@ fun AnimatedBotPreview(
     showAmbientGlow: Boolean = false,
     interactive: Boolean = true,
     isThinking: Boolean = false,
-    onTap: (() -> Unit)? = null
+    onTap: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null
 ) {
     if (shape == BotAvatarShape.GROUP_CLUSTER) {
         GroupClusterAvatar(
@@ -92,54 +97,89 @@ fun AnimatedBotPreview(
         return
     }
     val fillColor = Color(accentHex)
-    val haptic = LocalHapticFeedback.current
+    val workspaceHaptics = rememberWorkspaceHaptics()
+    val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val steadyPlushPx = remember(size, density) {
+        with(density) { (size.toPx() * 0.78f * PlushAvatarCache.paddingRatio).coerceAtLeast(48f) }
+    }
+    var cachedPlushBitmap by remember(shape, accentHex, steadyPlushPx, style) {
+        mutableStateOf<ImageBitmap?>(
+            if (style == BotAvatarStyle.PLUSH) {
+                PlushAvatarCache.getCachedPlushBody(shape, accentHex, steadyPlushPx)
+            } else {
+                null
+            }
+        )
+    }
+    LaunchedEffect(shape, accentHex, steadyPlushPx, style) {
+        if (style == BotAvatarStyle.PLUSH && cachedPlushBitmap == null) {
+            cachedPlushBitmap = withContext(Dispatchers.Default) {
+                PlushAvatarCache.prewarmPlushBody(shape, accentHex, steadyPlushPx)
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
-    val timeline = remember { Animatable(0f) }
+    val timeline = remember { Animatable(if (reducedMotion) 1f else 0f) }
 
-    LaunchedEffect(triggerKey) {
+    LaunchedEffect(triggerKey, reducedMotion) {
+        if (reducedMotion) {
+            timeline.snapTo(1f)
+            return@LaunchedEffect
+        }
         timeline.snapTo(0f)
         timeline.animateTo(
             targetValue = 1f,
             animationSpec = tween(
-                durationMillis = 980,
+                durationMillis = 820,
                 easing = LinearEasing
             )
         )
     }
 
     // Continuous alive idle motion (Phase 4)
-    val idleTransition = rememberInfiniteTransition(label = "bot_idle")
-    val idlePhase by idleTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isThinking) 1800 else 3200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bot_idle_phase"
-    )
-    val tiltPhase by idleTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isThinking) 2500 else 4600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bot_tilt_phase"
-    )
-    val auraPulse by idleTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bot_preview_aura"
-    )
+    val idleTransition = if (!reducedMotion) rememberInfiniteTransition(label = "bot_idle") else null
+    val idlePhase by if (idleTransition != null) {
+        idleTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isThinking) 1800 else 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bot_idle_phase"
+        )
+    } else remember { mutableStateOf(0f) }
+    val tiltPhase by if (idleTransition != null) {
+        idleTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isThinking) 2500 else 4600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bot_tilt_phase"
+        )
+    } else remember { mutableStateOf(0f) }
+    val auraPulse by if (idleTransition != null) {
+        idleTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bot_preview_aura"
+        )
+    } else remember { mutableStateOf(0f) }
 
     // Natural periodic blink in Phase 4
     val blinkAnim = remember { Animatable(1f) }
-    LaunchedEffect(shape) {
+    LaunchedEffect(shape, reducedMotion) {
+        if (reducedMotion) {
+            blinkAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
         delay(2200L)
         while (true) {
             blinkAnim.animateTo(0.22f, animationSpec = tween(80))
@@ -159,14 +199,15 @@ fun AnimatedBotPreview(
     var isHappyReacting by remember { mutableStateOf(false) }
 
     val interactionModifier = if (interactive) {
-        Modifier.pointerInput(onTap) {
+        Modifier.pointerInput(onTap, onLongPress, workspaceHaptics) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val startPos = down.position
                 var maxTravel = 0f
+                var didTriggerLongPress = false
                 val radius = (this.size.width.coerceAtLeast(1)) / 2f
 
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                workspaceHaptics.selectionTick()
                 scope.launch { pressScaleX.animateTo(1.12f, spring(stiffness = Spring.StiffnessMedium)) }
                 scope.launch { pressScaleY.animateTo(0.88f, spring(stiffness = Spring.StiffnessMedium)) }
 
@@ -176,11 +217,53 @@ fun AnimatedBotPreview(
                 scope.launch { touchEyeY.snapTo(dy0 * 0.10f) }
                 scope.launch { dragTiltDeg.snapTo(dx0 * 14f) }
 
+                val holdJob = scope.launch {
+                    delay(175L)
+                    if (maxTravel < viewConfiguration.touchSlop * 2.2f) {
+                        workspaceHaptics.holdPulse()
+                        rippleProgress.snapTo(0.18f)
+                        pressScaleX.animateTo(1.18f, spring(stiffness = Spring.StiffnessMediumLow))
+                    }
+                    delay(220L)
+                    if (maxTravel < viewConfiguration.touchSlop * 2.2f) {
+                        didTriggerLongPress = true
+                        workspaceHaptics.longPressConfirm()
+                        launch {
+                            pressScaleX.snapTo(0.84f)
+                            pressScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                        }
+                        launch {
+                            pressScaleY.snapTo(1.20f)
+                            pressScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                        }
+                        launch {
+                            wiggleDeg.snapTo(0f)
+                            wiggleDeg.animateTo(16f, tween(70))
+                            wiggleDeg.animateTo(-14f, tween(85))
+                            wiggleDeg.animateTo(7f, tween(80))
+                            wiggleDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                        }
+                        launch {
+                            rippleProgress.snapTo(0f)
+                            rippleProgress.animateTo(1f, tween(520))
+                        }
+                        launch {
+                            isHappyReacting = true
+                            delay(950L)
+                            isHappyReacting = false
+                        }
+                        onLongPress?.invoke()
+                    }
+                }
+
                 do {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     val dist = hypot(change.position.x - startPos.x, change.position.y - startPos.y)
                     if (dist > maxTravel) maxTravel = dist
+                    if (dist > viewConfiguration.touchSlop * 2.2f && holdJob.isActive) {
+                        holdJob.cancel()
+                    }
 
                     val nx = ((change.position.x - radius) / radius).coerceIn(-1f, 1f)
                     val ny = ((change.position.y - radius) / radius).coerceIn(-1f, 1f)
@@ -190,11 +273,14 @@ fun AnimatedBotPreview(
                     if (change.pressed) change.consume()
                 } while (event.changes.any { it.pressed })
 
+                holdJob.cancel()
+
                 scope.launch { touchEyeX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
                 scope.launch { touchEyeY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
                 scope.launch { dragTiltDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
 
-                if (maxTravel < viewConfiguration.touchSlop * 2.5f) {
+                if (!didTriggerLongPress && maxTravel < viewConfiguration.touchSlop * 2.5f) {
+                    workspaceHaptics.tap()
                     scope.launch {
                         launch {
                             pressScaleX.snapTo(0.86f)
@@ -222,7 +308,7 @@ fun AnimatedBotPreview(
                         }
                     }
                     onTap?.invoke()
-                } else {
+                } else if (!didTriggerLongPress) {
                     scope.launch { pressScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
                     scope.launch { pressScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
                 }
@@ -363,18 +449,18 @@ fun AnimatedBotPreview(
                 rotate(degrees = tiltDeg, pivot = Offset(cx, cy)) {
                     val eyeRatioScale = drawSize / boxMin
                     if (style == BotAvatarStyle.PLUSH) {
-                        val plushAlpha = ((rawMorphP - 0.12f) / 0.35f).coerceIn(0f, 1f)
+                        val plushImage = cachedPlushBitmap
+                        val plushAlpha = if (plushImage != null) {
+                            ((rawMorphP - 0.12f) / 0.35f).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
                         if (plushAlpha < 0.99f) {
                             drawPath(path = morphedPath, color = fillColor.copy(alpha = 1f - plushAlpha * 0.45f))
                         }
-                        if (plushAlpha > 0.01f) {
+                        if (plushImage != null && plushAlpha > 0.01f) {
                             val plushDrawSize = drawSize * PlushAvatarCache.paddingRatio
                             if (plushDrawSize.isFinite() && plushDrawSize > 0f) {
-                                val plushImage = PlushAvatarCache.getOrCreatePlushBody(
-                                    shape = shape,
-                                    accentHex = accentHex,
-                                    targetBodyPx = plushDrawSize
-                                )
                                 drawImage(
                                     image = plushImage,
                                     dstOffset = IntOffset(

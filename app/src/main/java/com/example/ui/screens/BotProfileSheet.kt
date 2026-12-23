@@ -97,6 +97,10 @@ fun BotProfileSheet(
     onOpenComputer: (DesktopApp, Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onMoveToSection: (String) -> Unit = {},
+    endpoints: List<com.example.domain.model.EndpointConfig> = emptyList(),
+    activeEngineLabel: String = "",
+    inheritedEndpointLabel: String = "Global default",
+    onAssignEndpoint: (String?) -> Unit = {},
     onUpdateProfile: (String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
     onOpenCrewOverview: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -107,6 +111,7 @@ fun BotProfileSheet(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showMoveSectionDialog by remember { mutableStateOf(false) }
+    var showEndpointPickerDialog by remember { mutableStateOf(false) }
     val resolvedSection = remember(thread, customSections) {
         resolveBotSection(thread, customSections)
     }
@@ -435,6 +440,19 @@ fun BotProfileSheet(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
+                            ProfileRowItem(
+                                icon = Icons.Outlined.Settings,
+                                label = "AI Endpoint Profile",
+                                trailingValue = activeEngineLabel.ifBlank {
+                                    if (thread.assignedEndpointId != null) "Override" else inheritedEndpointLabel
+                                },
+                                onClick = { showEndpointPickerDialog = true },
+                                modifier = Modifier.testTag("profile_row_endpoint")
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -489,6 +507,17 @@ fun BotProfileSheet(
             customSections = customSections,
             onSelectSection = onMoveToSection,
             onDismiss = { showMoveSectionDialog = false }
+        )
+    }
+
+    if (showEndpointPickerDialog) {
+        AssignBotEndpointDialog(
+            botTitle = thread.title,
+            currentEndpointId = thread.assignedEndpointId,
+            inheritedLabel = inheritedEndpointLabel,
+            endpoints = endpoints,
+            onSelectEndpoint = onAssignEndpoint,
+            onDismiss = { showEndpointPickerDialog = false }
         )
     }
 }

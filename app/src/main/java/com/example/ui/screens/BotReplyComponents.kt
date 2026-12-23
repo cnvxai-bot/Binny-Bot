@@ -1,0 +1,606 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.model.BotReplyTransformMode
+import com.example.domain.model.ChatMessage
+import com.example.domain.model.MessageThinkingHelper
+import com.example.ui.components.LocalReducedMotion
+import com.example.ui.components.WithSafeTextToolbar
+import com.example.ui.components.dismissWithTextCleanup
+import com.example.ui.components.rememberWorkspaceHaptics
+import com.example.ui.theme.MonoSmallStyle
+import com.example.ui.viewmodel.MessageTransformState
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun BotReplyBubble(
+    message: ChatMessage,
+    transformState: MessageTransformState?,
+    onEditMessage: (Long, String) -> Unit,
+    onRefineMessage: (ChatMessage) -> Unit,
+    onRephraseMessage: (ChatMessage) -> Unit,
+    onExplainReasoning: (ChatMessage) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberWorkspaceHaptics()
+    val reducedMotion = LocalReducedMotion.current
+    val clipboard = LocalClipboardManager.current
+
+    var showMenu by remember { mutableStateOf(false) }
+    var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
+    var showEditDialog by remember { mutableStateOf(false) }
+
+    val thinkingText = remember(message.actionLabel) {
+        MessageThinkingHelper.decodeThinkingAction(message.actionLabel)
+    }
+    val isTransformingThis = transformState?.messageId == message.id
+    val isAnyTransformRunning = transformState != null
+    val displayedText = if (
+        isTransformingThis &&
+        transformState.mode != BotReplyTransformMode.EXPLAIN_REASONING &&
+        transformState.partialText.isNotBlank()
+    ) {
+        transformState.partialText
+    } else {
+        message.content
+    }
+    val displayedThinking = if (
+        isTransformingThis &&
+        transformState.mode == BotReplyTransformMode.EXPLAIN_REASONING &&
+        transformState.partialText.isNotBlank()
+    ) {
+        transformState.partialText
+    } else {
+        thinkingText
+    }
+
+    val cardScale by animateFloatAsState(
+        targetValue = if (showMenu) 0.99f else 1f,
+        animationSpec = if (reducedMotion) {
+            tween(0)
+        } else {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+        },
+        label = "bot_reply_menu_scale"
+    )
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Box {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (showMenu || isTransformingThis) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .graphicsLayer {
+                        scaleX = cardScale
+                        scaleY = cardScale
+                    }
+                    .animateContentSize(
+                        animationSpec = if (reducedMotion) {
+                            tween(0)
+                        } else {
+                            spring(stiffness = Spring.StiffnessMediumLow)
+                        }
+                    )
+                    // Secondary-button (right-click) support for desktop, ChromeOS, and tablets
+                    .pointerInput(message.id) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                    event.changes.forEach { it.consume() }
+                                    haptics.selectionTick()
+                                    showMenu = true
+                                }
+                            }
+                        }
+                    }
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            haptics.longPressConfirm()
+                            showMenu = true
+                        }
+                    )
+                    .testTag("bot_reply_card_${message.id}")
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(message.accentHex))
+                            )
+                            Text(
+                                text = message.senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (thinkingText != null) {
+                                Surface(
+                                    onClick = {
+                                        haptics.selectionTick()
+                                        showThinking = !showThinking
+                                    },
+                                    shape = CircleShape,
+                                    color = if (showThinking) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    modifier = Modifier.testTag("bot_reply_thinking_chip_${message.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Psychology,
+                                            contentDescription = null,
+                                            tint = if (showThinking) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = if (showThinking) "Hide Thinking" else "Thinking",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (showThinking) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                haptics.selectionTick()
+                                showMenu = true
+                            },
+                            modifier = Modifier.testTag("bot_reply_menu_button_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreHoriz,
+                                contentDescription = stringResource(R.string.cd_bot_reply_options),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isTransformingThis,
+                        enter = if (reducedMotion) fadeIn(tween(0)) else fadeIn(tween(160)) + expandVertically(tween(180)),
+                        exit = if (reducedMotion) fadeOut(tween(0)) else fadeOut(tween(120)) + shrinkVertically(tween(160))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(end = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = transformState?.statusLabel.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showThinking,
+                        enter = if (reducedMotion) {
+                            fadeIn(tween(0))
+                        } else {
+                            fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                                expandVertically(tween(220, easing = FastOutSlowInEasing))
+                        },
+                        exit = if (reducedMotion) {
+                            fadeOut(tween(0))
+                        } else {
+                            fadeOut(tween(140)) + shrinkVertically(tween(180))
+                        }
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 10.dp, bottom = 2.dp)
+                                .testTag("bot_reply_thinking_panel_${message.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Psychology,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.bot_reply_thinking_title),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                                if (!displayedThinking.isNullOrBlank()) {
+                                    Text(
+                                        text = displayedThinking,
+                                        style = MonoSmallStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.bot_reply_thinking_empty),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.tap()
+                                            onExplainReasoning(message)
+                                        },
+                                        enabled = !isAnyTransformRunning,
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .testTag("bot_reply_explain_reasoning_button_${message.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AutoFixHigh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(stringResource(R.string.bot_reply_explain_reasoning))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = displayedText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(end = 10.dp)
+                    )
+                }
+            }
+
+            BotReplyContextMenu(
+                expanded = showMenu,
+                messageId = message.id,
+                isThinkingVisible = showThinking,
+                isTransformDisabled = isAnyTransformRunning,
+                onDismiss = { showMenu = false },
+                onEditMessage = {
+                    showMenu = false
+                    showEditDialog = true
+                },
+                onToggleThinking = {
+                    showMenu = false
+                    showThinking = !showThinking
+                },
+                onRefine = {
+                    showMenu = false
+                    haptics.tap()
+                    onRefineMessage(message)
+                },
+                onRephrase = {
+                    showMenu = false
+                    haptics.tap()
+                    onRephraseMessage(message)
+                },
+                onCopy = {
+                    showMenu = false
+                    haptics.selectionTick()
+                    clipboard.setText(AnnotatedString(message.content))
+                }
+            )
+        }
+    }
+
+    if (showEditDialog) {
+        EditBotMessageDialog(
+            senderName = message.senderName,
+            initialText = message.content,
+            onSave = { updated ->
+                onEditMessage(message.id, updated)
+                showEditDialog = false
+            },
+            onDismiss = { showEditDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun BotReplyContextMenu(
+    expanded: Boolean,
+    messageId: Long,
+    isThinkingVisible: Boolean,
+    isTransformDisabled: Boolean,
+    onDismiss: () -> Unit,
+    onEditMessage: () -> Unit,
+    onToggleThinking: () -> Unit,
+    onRefine: () -> Unit,
+    onRephrase: () -> Unit,
+    onCopy: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_edit)) },
+            onClick = onEditMessage,
+            modifier = Modifier.testTag("bot_reply_action_edit_$messageId")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Psychology,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = {
+                Text(
+                    if (isThinkingVisible) {
+                        stringResource(R.string.bot_reply_action_hide_thinking)
+                    } else {
+                        stringResource(R.string.bot_reply_action_show_thinking)
+                    }
+                )
+            },
+            onClick = onToggleThinking,
+            modifier = Modifier.testTag("bot_reply_action_thinking_$messageId")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.AutoFixHigh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_refine)) },
+            enabled = !isTransformDisabled,
+            onClick = onRefine,
+            modifier = Modifier.testTag("bot_reply_action_refine_$messageId")
+        )
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_rephrase)) },
+            enabled = !isTransformDisabled,
+            onClick = onRephrase,
+            modifier = Modifier.testTag("bot_reply_action_rephrase_$messageId")
+        )
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = { Text(stringResource(R.string.bot_reply_action_copy)) },
+            onClick = onCopy,
+            modifier = Modifier.testTag("bot_reply_action_copy_$messageId")
+        )
+    }
+}
+
+@Composable
+private fun EditBotMessageDialog(
+    senderName: String,
+    initialText: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val toolbar = LocalTextToolbar.current
+
+    AlertDialog(
+        onDismissRequest = {
+            dismissWithTextCleanup(focus, keyboard, toolbar, onDismiss)
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.Edit,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = "Edit $senderName Reply",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            WithSafeTextToolbar {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        minLines = 4,
+                        maxLines = 12,
+                        label = { Text("Reply Content") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp)
+                            .testTag("edit_bot_message_input")
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${draft.trim().length} characters",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = draft.trim()
+                    if (trimmed.isNotEmpty()) {
+                        dismissWithTextCleanup(focus, keyboard, toolbar) {
+                            onSave(trimmed)
+                        }
+                    }
+                },
+                enabled = draft.isNotBlank(),
+                modifier = Modifier.testTag("edit_bot_message_save_button")
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    dismissWithTextCleanup(focus, keyboard, toolbar, onDismiss)
+                }
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
