@@ -33,8 +33,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -192,10 +197,58 @@ fun StartupSplashOverlay(
 
     val skipInteraction = remember { MutableInteractionSource() }
     val pulseTransition = if (!reducedMotion) {
-        rememberInfiniteTransition(label = "splash_dots")
+        rememberInfiniteTransition(label = "splash_neon_pulse")
     } else {
         null
     }
+
+    val neonPulse = if (pulseTransition != null) {
+        val anim by pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1450, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "splash_neon_breath"
+        )
+        anim
+    } else {
+        0.55f
+    }
+
+    val ripplePhase = if (pulseTransition != null) {
+        val anim by pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "splash_neon_ripple"
+        )
+        anim
+    } else {
+        0f
+    }
+
+    val orbitAngle = if (pulseTransition != null) {
+        val anim by pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "splash_neon_orbit"
+        )
+        anim
+    } else {
+        0f
+    }
+
+    val heroAccentColor = remember(hero.accentHex) { Color(hero.accentHex) }
+    val cornerAccentColors = remember(corners) { corners.map { Color(it.accentHex) } }
 
     BoxWithConstraints(
         modifier = modifier
@@ -212,6 +265,56 @@ fun StartupSplashOverlay(
                     )
                 )
             )
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                val heroGlowCenter = Offset(w * 0.5f, h * 0.46f)
+                val ambientRadius = maxOf(w, h) * (0.48f + 0.10f * neonPulse)
+
+                // Breathing center neon backdrop wash keyed to the hero plush mascot
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to heroAccentColor.copy(alpha = (0.18f + 0.12f * neonPulse) * heroAlpha.value),
+                            0.38f to heroAccentColor.copy(alpha = (0.09f + 0.06f * neonPulse) * heroAlpha.value),
+                            1.0f to Color.Transparent
+                        ),
+                        center = heroGlowCenter,
+                        radius = ambientRadius
+                    ),
+                    radius = ambientRadius,
+                    center = heroGlowCenter
+                )
+
+                // Subtle corner neon washes that brighten as each plush peeks onto the dark stage
+                val cornerCenters = arrayOf(
+                    Offset(w * 0.05f, h * 0.145f),
+                    Offset(w * 0.94f, h * 0.125f),
+                    Offset(w * 0.02f, h * 0.90f),
+                    Offset(w * 0.93f, h * 0.87f)
+                )
+                val exitFade = 1f - isExiting.value * 0.7f
+                cornerCenters.forEachIndexed { idx, center ->
+                    val entry = cornerProgress[idx].value.coerceIn(0f, 1f)
+                    if (entry > 0.02f) {
+                        val cRadius = minOf(w, h) * (0.40f + 0.06f * neonPulse)
+                        val cColor = cornerAccentColors[idx]
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to cColor.copy(alpha = (0.14f + 0.08f * neonPulse) * entry * exitFade),
+                                    0.55f to cColor.copy(alpha = (0.05f + 0.03f * neonPulse) * entry * exitFade),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = center,
+                                radius = cRadius
+                            ),
+                            radius = cRadius,
+                            center = center
+                        )
+                    }
+                }
+            }
             .clickable(
                 interactionSource = skipInteraction,
                 indication = null,
@@ -291,11 +394,99 @@ fun StartupSplashOverlay(
             verticalArrangement = Arrangement.Center
         ) {
             Box(
-                modifier = Modifier.graphicsLayer {
-                    alpha = heroAlpha.value
-                    scaleX = heroScale.value
-                    scaleY = heroScale.value
-                },
+                modifier = Modifier
+                    .graphicsLayer {
+                        alpha = heroAlpha.value
+                        scaleX = heroScale.value
+                        scaleY = heroScale.value
+                    }
+                    .drawBehind {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val baseR = size.minDimension * 0.46f
+                        val neonCore = Color(
+                            red = (heroAccentColor.red + (1f - heroAccentColor.red) * 0.38f),
+                            green = (heroAccentColor.green + (1f - heroAccentColor.green) * 0.38f),
+                            blue = (heroAccentColor.blue + (1f - heroAccentColor.blue) * 0.38f),
+                            alpha = 1f
+                        )
+
+                        // Deep pulsing neon bloom right behind the hero mascot
+                        val bloomR = baseR * (1.72f + 0.30f * neonPulse)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to neonCore.copy(alpha = 0.28f + 0.16f * neonPulse),
+                                    0.42f to heroAccentColor.copy(alpha = 0.20f + 0.14f * neonPulse),
+                                    0.72f to heroAccentColor.copy(alpha = 0.06f + 0.06f * neonPulse),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = center,
+                                radius = bloomR
+                            ),
+                            radius = bloomR,
+                            center = center
+                        )
+
+                        // Staggered expanding neon ripple waves radiating outward while loading
+                        if (!reducedMotion) {
+                            repeat(2) { waveIdx ->
+                                val wPhase = (ripplePhase + waveIdx * 0.5f) % 1f
+                                val waveR = baseR * (1.02f + wPhase * 0.88f)
+                                val waveAlpha = (1f - wPhase) * (1f - wPhase) * 0.42f
+                                val waveStroke = (size.minDimension * 0.018f).coerceAtLeast(1.8f)
+                                drawCircle(
+                                    color = heroAccentColor.copy(alpha = waveAlpha * 0.55f),
+                                    radius = waveR,
+                                    center = center,
+                                    style = Stroke(width = waveStroke * 3.0f)
+                                )
+                                drawCircle(
+                                    color = neonCore.copy(alpha = waveAlpha),
+                                    radius = waveR,
+                                    center = center,
+                                    style = Stroke(width = waveStroke)
+                                )
+                            }
+
+                            // Sleek rotating luminous neon loading arc orbiting the plush mascot
+                            val arcRadius = baseR * (1.14f + 0.04f * neonPulse)
+                            val arcDiameter = arcRadius * 2f
+                            val arcTopLeft = Offset(center.x - arcRadius, center.y - arcRadius)
+                            val arcSize = Size(arcDiameter, arcDiameter)
+                            val arcWidth = (size.minDimension * 0.016f).coerceAtLeast(2.0f)
+
+                            // Soft glow track behind the arc
+                            drawArc(
+                                color = heroAccentColor.copy(alpha = 0.22f + 0.14f * neonPulse),
+                                startAngle = orbitAngle,
+                                sweepAngle = 86f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = arcWidth * 3.4f, cap = StrokeCap.Round)
+                            )
+                            // Crisp neon arc filament
+                            drawArc(
+                                color = neonCore.copy(alpha = 0.72f + 0.24f * neonPulse),
+                                startAngle = orbitAngle,
+                                sweepAngle = 86f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = arcWidth, cap = StrokeCap.Round)
+                            )
+                            // Opposite subtle counter-arc for balance
+                            drawArc(
+                                color = heroAccentColor.copy(alpha = 0.36f + 0.18f * neonPulse),
+                                startAngle = orbitAngle + 180f,
+                                sweepAngle = 38f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = arcWidth * 0.85f, cap = StrokeCap.Round)
+                            )
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 BotAvatar(
@@ -355,14 +546,28 @@ fun StartupSplashOverlay(
                     Box(
                         modifier = Modifier
                             .size(6.dp)
+                            .drawBehind {
+                                val dotColor = if (index == 1) heroAccent else Color(0xFFB8B8C8)
+                                val glowR = size.minDimension * (1.8f + dotAlpha * 0.9f)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            dotColor.copy(alpha = dotAlpha * 0.55f),
+                                            Color.Transparent
+                                        ),
+                                        radius = glowR
+                                    ),
+                                    radius = glowR
+                                )
+                            }
                             .graphicsLayer {
                                 alpha = dotAlpha
-                                val s = 0.85f + dotAlpha * 0.25f
+                                val s = 0.88f + dotAlpha * 0.28f
                                 scaleX = s
                                 scaleY = s
                             }
                             .background(
-                                color = if (index == 1) heroAccent else Color(0xFF8E8E98),
+                                color = if (index == 1) heroAccent else Color(0xFF9C9CA8),
                                 shape = CircleShape
                             )
                     )

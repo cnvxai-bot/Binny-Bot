@@ -540,25 +540,83 @@ object PlushAvatarCache {
 internal fun DrawScope.drawPlushAmbientGlow(
     accentHex: Long,
     center: Offset = Offset(size.width / 2f, size.height / 2f),
-    glowRadius: Float = size.minDimension * 0.72f
+    glowRadius: Float = size.minDimension * 0.72f,
+    pulse: Float = 0.5f,
+    intensity: Float = 1f,
+    showNeonRing: Boolean = true
 ) {
     if (!glowRadius.isFinite() || glowRadius <= 0f) return
+    val p = pulse.coerceIn(0f, 1f)
+    val k = intensity.coerceIn(0.4f, 1.8f)
     val accent = Color(accentHex)
+    val neonCore = blendColor(accent, Color.White, 0.36f + 0.12f * p)
+    val neonMid = blendColor(accent, Color.White, 0.14f)
+
+    // Wide outer breathing neon bloom
+    val outerRadius = glowRadius * (0.94f + 0.18f * p)
     drawCircle(
         brush = Brush.radialGradient(
             colorStops = arrayOf(
-                0.0f to accent.copy(alpha = 0.34f),
-                0.38f to accent.copy(alpha = 0.16f),
-                0.72f to accent.copy(alpha = 0.05f),
+                0.0f to neonMid.copy(alpha = (0.34f + 0.16f * p) * k).coerceAlpha(),
+                0.34f to accent.copy(alpha = (0.24f + 0.14f * p) * k).coerceAlpha(),
+                0.62f to accent.copy(alpha = (0.10f + 0.08f * p) * k).coerceAlpha(),
                 1.0f to Color.Transparent
             ),
             center = center,
-            radius = glowRadius
+            radius = outerRadius
         ),
-        radius = glowRadius,
+        radius = outerRadius,
         center = center
     )
+
+    // Tighter inner luminous neon corona right behind the plush fur
+    val innerRadius = glowRadius * (0.58f + 0.10f * p)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0.0f to neonCore.copy(alpha = (0.28f + 0.18f * p) * k).coerceAlpha(),
+                0.55f to accent.copy(alpha = (0.22f + 0.16f * p) * k).coerceAlpha(),
+                1.0f to Color.Transparent
+            ),
+            center = center,
+            radius = innerRadius
+        ),
+        radius = innerRadius,
+        center = center
+    )
+
+    // Soft pulsing neon halo ring framing the silhouette
+    if (showNeonRing) {
+        val ringRadius = glowRadius * (0.48f + 0.055f * p)
+        val strokeBase = (glowRadius * 0.022f).coerceAtLeast(1.4f)
+        // Soft diffused outer rim
+        drawCircle(
+            color = accent.copy(alpha = (0.16f + 0.16f * p) * k).coerceAlpha(),
+            radius = ringRadius,
+            center = center,
+            style = Stroke(width = strokeBase * 3.1f)
+        )
+        // Crisp bright neon filament
+        drawCircle(
+            color = neonCore.copy(alpha = (0.28f + 0.28f * p) * k).coerceAlpha(),
+            radius = ringRadius,
+            center = center,
+            style = Stroke(width = strokeBase)
+        )
+    }
 }
+
+private fun blendColor(from: Color, to: Color, fraction: Float): Color {
+    val t = fraction.coerceIn(0f, 1f)
+    return Color(
+        red = from.red + (to.red - from.red) * t,
+        green = from.green + (to.green - from.green) * t,
+        blue = from.blue + (to.blue - from.blue) * t,
+        alpha = from.alpha + (to.alpha - from.alpha) * t
+    )
+}
+
+private fun Color.coerceAlpha(): Color = copy(alpha = alpha.coerceIn(0f, 1f))
 
 internal fun DrawScope.drawPlushCreamEyes(
     eyeWidthRatio: Float,

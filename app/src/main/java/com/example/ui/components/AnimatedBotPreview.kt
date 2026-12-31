@@ -353,10 +353,18 @@ fun AnimatedBotPreview(
         val bodyBox = boxMin * 0.78f
 
         if (style == BotAvatarStyle.PLUSH && showAmbientGlow && t >= DOT_PHASE_END) {
+            val neonPulse = if (!reducedMotion) {
+                (sin(idlePhase) * 0.5f + 0.5f)
+            } else {
+                0.55f
+            }
             drawPlushAmbientGlow(
                 accentHex = accentHex,
                 center = Offset(cx, cy),
-                glowRadius = boxMin * 0.98f
+                glowRadius = boxMin * 0.98f,
+                pulse = neonPulse,
+                intensity = if (isThinking) 1.32f else 1.0f,
+                showNeonRing = true
             )
         }
 

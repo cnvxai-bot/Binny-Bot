@@ -446,12 +446,20 @@ fun BotAvatar(
             -sin(phase + 0.4f) * (if (isThinking) 0.038f else 0.024f)
         } else 0f
 
-        // Optional ambient glow behind Plush heroes
+        // Optional pulsing neon glow behind Plush heroes
         if (style == BotAvatarStyle.PLUSH && showAmbientGlow) {
+            val neonPulse = if (effectiveAnimated) {
+                (sin(phase) * 0.5f + 0.5f)
+            } else {
+                0.55f
+            }
             drawPlushAmbientGlow(
                 accentHex = accentHex,
                 center = Offset(cx, cy),
-                glowRadius = w * 0.92f
+                glowRadius = w * 0.94f,
+                pulse = neonPulse,
+                intensity = if (isThinking) 1.32f else 1.0f,
+                showNeonRing = true
             )
         }
 
