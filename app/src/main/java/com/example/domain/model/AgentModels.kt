@@ -50,7 +50,9 @@ data class ShellCommandResult(
     val output: String,
     val isSuccess: Boolean,
     val workingDir: String,
-    val durationMs: Long
+    val durationMs: Long,
+    val exitCode: Int = if (isSuccess) 0 else 1,
+    val isRealShell: Boolean = false
 )
 
 data class ToolCallRequest(

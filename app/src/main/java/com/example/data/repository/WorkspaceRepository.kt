@@ -8,10 +8,12 @@ import com.example.data.ai.GeminiWorkspaceService
 import com.example.data.ai.OpenAiCompatibleService
 import com.example.data.ai.OpenAiModelsResult
 import com.example.data.computer.BotFileWorkspace
+import com.example.data.computer.RealLinuxShellService
 import com.example.data.computer.SafeWebBrowserService
 import com.example.data.computer.SandboxedScriptRunner
 import com.example.data.computer.SandboxedShellRunner
 import com.example.data.computer.ScriptExecutionResult
+import com.example.data.local.CustomAvatarStorage
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureCredentialStore
 import com.example.data.local.WorkspaceDao
@@ -22,10 +24,12 @@ import com.example.data.local.toEntity
 import com.example.data.network.EndpointProbeResult
 import com.example.data.network.EndpointProbeService
 import com.example.data.network.RemoteComputerBridgeService
+import com.example.domain.model.AgentProfileConfig
 import com.example.domain.model.ApprovalCardPayload
 import com.example.domain.model.ApprovalCardStatus
 import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotAvatarShape
+import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
 import com.example.domain.model.BotReplyTransformMode
 import com.example.domain.model.BotThread
@@ -81,7 +85,8 @@ class WorkspaceRepository(
     val webBrowser: SafeWebBrowserService = SafeWebBrowserService(),
     val scriptRunner: SandboxedScriptRunner = SandboxedScriptRunner(fileWorkspace, shellRunner),
     val approvalCoordinator: ApprovalCoordinator = ApprovalCoordinator(),
-    val remoteBridge: RemoteComputerBridgeService = RemoteComputerBridgeService()
+    val remoteBridge: RemoteComputerBridgeService = RemoteComputerBridgeService(),
+    val linuxShell: RealLinuxShellService = RealLinuxShellService(fileWorkspace, shellRunner)
 ) {
     init {
         shellRunner.scriptRunner = scriptRunner
@@ -192,6 +197,56 @@ class WorkspaceRepository(
 
     suspend fun setGroupMemberIds(groupThreadId: String, memberIds: List<String>) {
         prefsRepo.setGroupMemberIds(groupThreadId, memberIds)
+    }
+
+    suspend fun saveAgentProfile(
+        profile: AgentProfileConfig,
+        applyToMatchingBots: Boolean = false
+    ): Int {
+        prefsRepo.saveAgentProfile(profile)
+        return if (applyToMatchingBots) {
+            applyAgentProfileToMatchingBots(profile)
+        } else {
+            0
+        }
+    }
+
+    suspend fun resetAgentProfile(kind: CodingAgentKind) {
+        val current = prefsRepo.preferences.first().agentProfiles[kind]
+        CustomAvatarStorage.deleteAvatarFile(current?.customAvatarPath)
+        prefsRepo.resetAgentProfile(kind)
+    }
+
+    suspend fun setBotCustomAvatarPath(threadId: String, path: String?) {
+        val existing = prefsRepo.preferences.first().botCustomAvatarPaths[threadId]
+        if (existing != null && existing != path) {
+            CustomAvatarStorage.deleteAvatarFile(existing)
+        }
+        prefsRepo.setBotCustomAvatarPath(threadId, path)
+    }
+
+    suspend fun applyAgentProfileToMatchingBots(profile: AgentProfileConfig): Int {
+        val prefs = prefsRepo.preferences.first()
+        val allThreads = dao.observeThreads().first().map { it.toDomain() }
+        var updatedCount = 0
+        for (thread in allThreads) {
+            if (thread.isGroup) continue
+            val runtime = prefs.botAgentKinds[thread.id] ?: thread.agentKind
+            if (runtime == profile.kind) {
+                dao.updateThreadProfile(
+                    threadId = thread.id,
+                    title = thread.title,
+                    roleLabel = profile.roleLabel.ifBlank { thread.roleLabel },
+                    avatarShape = profile.avatarShape.name,
+                    accentHex = profile.accentHex,
+                    instruction = if (profile.systemPrompt.isNotBlank()) profile.systemPrompt else thread.systemInstruction
+                )
+                prefsRepo.setBotAvatarStyle(thread.id, profile.avatarStyle)
+                prefsRepo.setBotCustomAvatarPath(thread.id, profile.customAvatarPath)
+                updatedCount++
+            }
+        }
+        return updatedCount
     }
 
     suspend fun resolveToolApproval(
@@ -414,6 +469,70 @@ class WorkspaceRepository(
                     outputPreview = result.output.take(400),
                     isSuccess = result.isSuccess,
                     durationMs = result.durationMs
+                ).toEntity()
+            )
+            result
+        }
+
+    suspend fun runLinuxShellCommand(threadId: String, command: String): ShellCommandResult =
+        withContext(Dispatchers.IO) {
+            val result = linuxShell.execute(threadId, command)
+            dao.insertToolLog(
+                ToolExecutionLog(
+                    threadId = threadId,
+                    toolName = "linux_sh",
+                    summary = "$ $command".take(90),
+                    outputPreview = result.output.take(1200),
+                    isSuccess = result.isSuccess,
+                    durationMs = result.durationMs
+                ).toEntity()
+            )
+            result
+        }
+
+    fun stopLinuxCommand(): Boolean = linuxShell.cancelCurrent()
+
+    fun currentLinuxWorkingDir(threadId: String): String = linuxShell.currentWorkingDirDisplay(threadId)
+
+    fun isRealLinuxShellAvailable(): Boolean = linuxShell.isRealShellAvailable
+
+    fun linuxShellBinaryPath(): String? = linuxShell.shellBinaryPath
+
+    suspend fun runCommandAndPostToChat(
+        threadId: String,
+        command: String,
+        useRealLinux: Boolean = true
+    ): ShellCommandResult =
+        withContext(Dispatchers.IO) {
+            val result = if (useRealLinux) {
+                runLinuxShellCommand(threadId, command)
+            } else {
+                runShellCommand(threadId, command)
+            }
+            val labelPrefix = if (result.isRealShell) "Linux sh" else "Shell"
+            val cardContent = buildString {
+                appendLine("${result.workingDir}$ $command")
+                val body = result.output.trim()
+                if (body.isNotEmpty()) {
+                    append(body.take(1400))
+                    if (body.length > 1400) append("\n… (truncated)")
+                } else {
+                    append("(no output · exit ${result.exitCode})")
+                }
+            }
+            dao.insertMessage(
+                ChatMessage(
+                    threadId = threadId,
+                    senderType = MessageSenderType.TOOL_CARD,
+                    senderName = if (result.isSuccess) {
+                        "$labelPrefix · ${result.durationMs}ms"
+                    } else {
+                        "$labelPrefix Exit ${result.exitCode} · ${result.durationMs}ms"
+                    },
+                    accentHex = if (result.isSuccess) 0xFF10B981 else 0xFFFF453A,
+                    content = cardContent,
+                    isMonospace = true,
+                    createdAt = System.currentTimeMillis()
                 ).toEntity()
             )
             result
@@ -1675,11 +1794,11 @@ class WorkspaceRepository(
         modelTier: GeminiModelTier,
         activeOpenAiEndpoint: EndpointConfig?
     ): StructuredTriageResult {
-        val endpoint = activeOpenAiEndpoint
-        val usingOpenAi = endpoint != null &&
-            endpoint.type == EndpointType.OPENAI_COMPATIBLE
+        val endpoint = activeOpenAiEndpoint?.takeIf {
+            it.type == EndpointType.OPENAI_COMPATIBLE
+        }
 
-        val result = if (usingOpenAi && endpoint != null) {
+        val result = if (endpoint != null) {
             val apiKey = credentialStore.getApiKey(endpoint.id)
             openAiService.generateStructuredTriage(
                 endpoint = endpoint,
@@ -1711,7 +1830,7 @@ class WorkspaceRepository(
             }
         }.trim()
 
-        val cardTitle = if (usingOpenAi && endpoint != null) {
+        val cardTitle = if (endpoint != null) {
             "Review (${endpoint.modelName})"
         } else {
             "Gemini Review"

@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.model.AgentProfileConfig
+import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.ChatCollaborationHelper
 import com.example.domain.model.CodingAgentKind
@@ -45,7 +47,9 @@ data class WorkspacePreferences(
     val botWorkspaceFolders: Map<String, String> = emptyMap(),
     val botApprovalPolicies: Map<String, ToolApprovalPolicy> = emptyMap(),
     val groupMemberIdsByThread: Map<String, List<String>> = emptyMap(),
-    val remoteComputerConfig: RemoteComputerConfig = RemoteComputerConfig()
+    val remoteComputerConfig: RemoteComputerConfig = RemoteComputerConfig(),
+    val agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap(),
+    val botCustomAvatarPaths: Map<String, String> = emptyMap()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -73,6 +77,8 @@ class PreferencesRepository(private val context: Context) {
         val REMOTE_HOST_LABEL = stringPreferencesKey("remote_host_label")
         val REMOTE_ALLOW_LAN = booleanPreferencesKey("remote_allow_lan")
         val REMOTE_POLL_MS = stringPreferencesKey("remote_poll_ms")
+        val AGENT_PROFILES = stringPreferencesKey("coding_agent_profiles")
+        val BOT_CUSTOM_AVATAR_PATHS = stringPreferencesKey("bot_custom_avatar_paths")
     }
 
     val preferences: Flow<WorkspacePreferences> = context.workspacePrefsDataStore.data.map { prefs ->
@@ -110,7 +116,9 @@ class PreferencesRepository(private val context: Context) {
                 label = prefs[Keys.REMOTE_HOST_LABEL].orEmpty().ifBlank { "My Workstation" },
                 allowInsecureLan = prefs[Keys.REMOTE_ALLOW_LAN] ?: false,
                 pollIntervalMs = prefs[Keys.REMOTE_POLL_MS]?.toIntOrNull()?.coerceIn(400, 10_000) ?: 1200
-            )
+            ),
+            agentProfiles = decodeAgentProfiles(prefs[Keys.AGENT_PROFILES]),
+            botCustomAvatarPaths = decodeAssignments(prefs[Keys.BOT_CUSTOM_AVATAR_PATHS])
         )
     }
 
@@ -388,6 +396,42 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveAgentProfile(profile: AgentProfileConfig) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAgentProfiles(prefs[Keys.AGENT_PROFILES]).toMutableMap()
+            map[profile.kind] = profile.copy(
+                displayName = profile.displayName.trim().ifBlank { profile.kind.displayName },
+                roleLabel = profile.roleLabel.trim().ifBlank { profile.kind.defaultProfile().roleLabel },
+                systemPrompt = profile.systemPrompt.trim(),
+                defaultModel = profile.defaultModel.trim().ifBlank { profile.kind.suggestedModel },
+                defaultBaseUrl = profile.defaultBaseUrl.trim().ifBlank { profile.kind.suggestedBaseUrl },
+                customAvatarPath = profile.customAvatarPath?.trim()?.takeIf { it.isNotEmpty() }
+            )
+            prefs[Keys.AGENT_PROFILES] = encodeAgentProfiles(map)
+        }
+    }
+
+    suspend fun resetAgentProfile(kind: CodingAgentKind) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAgentProfiles(prefs[Keys.AGENT_PROFILES]).toMutableMap()
+            map.remove(kind)
+            prefs[Keys.AGENT_PROFILES] = encodeAgentProfiles(map)
+        }
+    }
+
+    suspend fun setBotCustomAvatarPath(threadId: String, path: String?) {
+        val cleaned = path?.trim()?.takeIf { it.isNotEmpty() }
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.BOT_CUSTOM_AVATAR_PATHS]).toMutableMap()
+            if (cleaned == null) {
+                map.remove(threadId)
+            } else {
+                map[threadId] = cleaned
+            }
+            prefs[Keys.BOT_CUSTOM_AVATAR_PATHS] = encodeAssignments(map)
+        }
+    }
+
     companion object {
         fun decodeAssignments(raw: String?): Map<String, String> {
             if (raw.isNullOrBlank()) return emptyMap()
@@ -530,6 +574,62 @@ class PreferencesRepository(private val context: Context) {
                 arr.put(obj)
             }
             return arr.toString()
+        }
+
+        fun decodeAgentProfiles(raw: String?): Map<CodingAgentKind, AgentProfileConfig> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val root = JSONObject(raw)
+                val out = linkedMapOf<CodingAgentKind, AgentProfileConfig>()
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val kind = runCatching { CodingAgentKind.valueOf(key) }.getOrNull() ?: continue
+                    val fallback = kind.defaultProfile()
+                    val obj = root.optJSONObject(key) ?: continue
+                    val shapeName = obj.optString("avatarShape")
+                    val shape = runCatching { BotAvatarShape.valueOf(shapeName) }
+                        .getOrDefault(fallback.avatarShape)
+                    val styleName = obj.optString("avatarStyle")
+                    val style = runCatching { BotAvatarStyle.valueOf(styleName) }
+                        .getOrDefault(fallback.avatarStyle)
+                    val accent = if (obj.has("accentHex")) obj.optLong("accentHex", fallback.accentHex) else fallback.accentHex
+                    val photoPath = obj.optString("customAvatarPath").trim().takeIf { it.isNotEmpty() }
+                    out[kind] = AgentProfileConfig(
+                        kind = kind,
+                        displayName = obj.optString("displayName").trim().ifBlank { fallback.displayName },
+                        roleLabel = obj.optString("roleLabel").trim().ifBlank { fallback.roleLabel },
+                        systemPrompt = obj.optString("systemPrompt").trim().ifBlank { fallback.systemPrompt },
+                        avatarShape = shape,
+                        avatarStyle = style,
+                        accentHex = accent,
+                        customAvatarPath = photoPath,
+                        defaultModel = obj.optString("defaultModel").trim().ifBlank { fallback.defaultModel },
+                        defaultBaseUrl = obj.optString("defaultBaseUrl").trim().ifBlank { fallback.defaultBaseUrl }
+                    )
+                }
+                out.toMap()
+            }.getOrDefault(emptyMap())
+        }
+
+        fun encodeAgentProfiles(map: Map<CodingAgentKind, AgentProfileConfig>): String {
+            val root = JSONObject()
+            map.forEach { (kind, profile) ->
+                val obj = JSONObject()
+                obj.put("displayName", profile.displayName)
+                obj.put("roleLabel", profile.roleLabel)
+                obj.put("systemPrompt", profile.systemPrompt)
+                obj.put("avatarShape", profile.avatarShape.name)
+                obj.put("avatarStyle", profile.avatarStyle.name)
+                obj.put("accentHex", profile.accentHex)
+                if (!profile.customAvatarPath.isNullOrBlank()) {
+                    obj.put("customAvatarPath", profile.customAvatarPath)
+                }
+                obj.put("defaultModel", profile.defaultModel)
+                obj.put("defaultBaseUrl", profile.defaultBaseUrl)
+                root.put(kind.name, obj)
+            }
+            return root.toString()
         }
     }
 }

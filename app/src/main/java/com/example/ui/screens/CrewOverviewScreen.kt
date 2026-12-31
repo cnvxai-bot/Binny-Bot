@@ -280,7 +280,8 @@ fun CrewOverviewScreen(
                                     style = thread.avatarStyle,
                                     tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
                                     animated = true,
-                                    isThinking = isSelected || isRunning
+                                    isThinking = isSelected || isRunning,
+                                    customAvatarPath = thread.customAvatarPath
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

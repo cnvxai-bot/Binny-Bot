@@ -81,7 +81,139 @@ enum class CodingAgentKind(
 
     fun buildAgentRuntimeBanner(workspaceFolder: String): String =
         "Agent Runtime: $displayName ($protocolHint) | Dedicated Workspace: bots/$workspaceFolder"
+
+    fun defaultProfile(): AgentProfileConfig = when (this) {
+        OPENCODE -> AgentProfileConfig(
+            kind = this,
+            displayName = "OpenCode",
+            roleLabel = "Multi-File CLI Agent",
+            systemPrompt = "You are OpenCode, a fast terminal-first coding engineer. Inspect files carefully, make minimal clean edits, and verify with shell commands.",
+            avatarShape = BotAvatarShape.ROUNDED_SQUARE,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFF1CC8A4,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        CLAUDE_CODE -> AgentProfileConfig(
+            kind = this,
+            displayName = "Claude Code",
+            roleLabel = "Repo Architect & Reviewer",
+            systemPrompt = "You are Claude Code, a thorough software architect focused on deep repo refactors, edge-case analysis, clean diffs, and clear explanations.",
+            avatarShape = BotAvatarShape.FLOWER,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFFD97757,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        GROK_BUILD -> AgentProfileConfig(
+            kind = this,
+            displayName = "Grok Build",
+            roleLabel = "Rapid Systems Builder",
+            systemPrompt = "You are Grok Build, a sharp high-velocity coding partner. Deliver concise working implementations, pinpoint bugs directly, and ship fast.",
+            avatarShape = BotAvatarShape.HEXAGON,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFF2B6CFF,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        GEMINI_NATIVE -> AgentProfileConfig(
+            kind = this,
+            displayName = "Gemini",
+            roleLabel = "Built-in AI Assistant",
+            systemPrompt = "You are Gemini, a helpful multimodal coding and planning assistant built right into the workspace.",
+            avatarShape = BotAvatarShape.STAR,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFF7C4DFF,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        CODEX_CLI -> AgentProfileConfig(
+            kind = this,
+            displayName = "Codex CLI",
+            roleLabel = "Patch & Test Engineer",
+            systemPrompt = "You are Codex CLI, specializing in focused code patches, deterministic unit tests, and automated shell workflows.",
+            avatarShape = BotAvatarShape.CAPSULE,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFF00B4D8,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        AIDER -> AgentProfileConfig(
+            kind = this,
+            displayName = "Aider",
+            roleLabel = "Git Pair Programmer",
+            systemPrompt = "You are Aider, a git-aware pair programmer focused on small, reviewable edits and crisp commit summaries.",
+            avatarShape = BotAvatarShape.BEAN,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFFFF881A,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        LOCAL_LLM -> AgentProfileConfig(
+            kind = this,
+            displayName = "Local LLM",
+            roleLabel = "Private Self-Hosted Model",
+            systemPrompt = "You are a private local coding assistant running on the user's own hardware. Keep answers practical and concise.",
+            avatarShape = BotAvatarShape.CLOUD,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFF9898A2,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+        CUSTOM_AGENT -> AgentProfileConfig(
+            kind = this,
+            displayName = "Custom Agent",
+            roleLabel = "Custom Bridge Specialist",
+            systemPrompt = "You are a custom coding agent connected via an OpenAI-compatible bridge. Be pragmatic and concise.",
+            avatarShape = BotAvatarShape.BLOB,
+            avatarStyle = BotAvatarStyle.PLUSH,
+            accentHex = 0xFFFF3B8E,
+            defaultModel = suggestedModel,
+            defaultBaseUrl = suggestedBaseUrl
+        )
+    }
+
+    companion object {
+        val PRIMARY_CODING_AGENTS: List<CodingAgentKind> = listOf(
+            OPENCODE,
+            CLAUDE_CODE,
+            GROK_BUILD
+        )
+    }
 }
+
+val AGENT_PROFILE_COLOR_PALETTE: List<Long> = listOf(
+    0xFF1CC8A4, // OpenCode Emerald Teal
+    0xFFD97757, // Claude Terracotta
+    0xFF2B6CFF, // Grok Electric Blue
+    0xFF00B4D8, // Cyan
+    0xFF7C4DFF, // Violet
+    0xFFFF3E30, // Coral Red
+    0xFFFF881A, // Amber Orange
+    0xFFFFC800, // Gold
+    0xFFFF3B8E, // Hot Pink
+    0xFF9E5A38, // Rust Brown
+    0xFF9898A2, // Slate Steel
+    0xFFFFFFFF  // Crisp White
+)
+
+data class AgentProfileConfig(
+    val kind: CodingAgentKind,
+    val displayName: String,
+    val roleLabel: String,
+    val systemPrompt: String,
+    val avatarShape: BotAvatarShape,
+    val avatarStyle: BotAvatarStyle,
+    val accentHex: Long,
+    val customAvatarPath: String? = null,
+    val defaultModel: String = kind.suggestedModel,
+    val defaultBaseUrl: String = kind.suggestedBaseUrl
+)
+
+fun resolveAgentProfile(
+    kind: CodingAgentKind,
+    overrides: Map<CodingAgentKind, AgentProfileConfig>
+): AgentProfileConfig = overrides[kind] ?: kind.defaultProfile()
 
 enum class ToolApprovalPolicy(
     val displayLabel: String,

@@ -165,7 +165,8 @@ data class BotThread(
     val agentKind: CodingAgentKind = CodingAgentKind.GEMINI_NATIVE,
     val workspaceFolder: String = "",
     val approvalPolicy: ToolApprovalPolicy = ToolApprovalPolicy.ASK_SENSITIVE,
-    val groupMemberIds: List<String> = emptyList()
+    val groupMemberIds: List<String> = emptyList(),
+    val customAvatarPath: String? = null
 ) {
     val effectiveWorkspaceSlug: String
         get() = workspaceFolder.trim()

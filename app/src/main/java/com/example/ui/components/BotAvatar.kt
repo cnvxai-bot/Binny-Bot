@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -17,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.CustomAvatarStorage
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import kotlinx.coroutines.Dispatchers
@@ -90,10 +94,27 @@ fun BotAvatar(
     interactive: Boolean = false,
     isThinking: Boolean = false,
     externalReactionTrigger: Int = 0,
+    customAvatarPath: String? = null,
     onAvatarTap: (() -> Unit)? = null,
     onAvatarLongPress: (() -> Unit)? = null
 ) {
     val fillColor = Color(accentHex)
+    if (!customAvatarPath.isNullOrBlank()) {
+        val loadedPhoto by rememberCustomAvatarBitmap(customAvatarPath)
+        val photoBitmap = loadedPhoto
+        if (photoBitmap != null) {
+            CustomAvatarPhoto(
+                bitmap = photoBitmap,
+                accentHex = accentHex,
+                size = size,
+                shape = shape,
+                showSelectionRing = showSelectionRing,
+                isThinking = isThinking,
+                modifier = modifier
+            )
+            return
+        }
+    }
     if (shape == BotAvatarShape.GROUP_CLUSTER) {
         GroupClusterAvatar(
             size = size,
@@ -945,3 +966,61 @@ fun HeaderAvatarStack(
         }
     }
 }
+
+@Composable
+internal fun rememberCustomAvatarBitmap(path: String?): androidx.compose.runtime.State<ImageBitmap?> {
+    val state = remember(path) {
+        mutableStateOf(CustomAvatarStorage.getCachedBitmap(path))
+    }
+    LaunchedEffect(path) {
+        if (!path.isNullOrBlank() && state.value == null) {
+            state.value = CustomAvatarStorage.loadBitmap(path)
+        } else if (path.isNullOrBlank()) {
+            state.value = null
+        }
+    }
+    return state
+}
+
+@Composable
+internal fun CustomAvatarPhoto(
+    bitmap: ImageBitmap,
+    accentHex: Long,
+    size: Dp,
+    shape: BotAvatarShape,
+    showSelectionRing: Boolean = false,
+    isThinking: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val accent = Color(accentHex)
+    val clipShape = when (shape) {
+        BotAvatarShape.ROUNDED_SQUARE, BotAvatarShape.HEXAGON -> RoundedCornerShape(size * 0.28f)
+        else -> CircleShape
+    }
+    val ringWidth = when {
+        showSelectionRing -> 2.5.dp
+        isThinking -> 2.dp
+        else -> 1.5.dp
+    }
+    val ringColor = when {
+        showSelectionRing || isThinking -> accent
+        else -> accent.copy(alpha = 0.55f)
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(clipShape)
+            .background(SurfaceContainer)
+            .border(ringWidth, ringColor, clipShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = "Custom agent avatar",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -114,7 +115,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.R
+import com.example.domain.model.AgentProfileConfig
 import com.example.domain.model.BotThread
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
 import com.example.domain.model.EngineSource
@@ -194,7 +197,12 @@ fun SettingsScreen(
     onClearThread: () -> Unit,
     onExportWorkspace: ((callback: (String) -> Unit) -> Unit)? = null,
     onImportWorkspace: ((json: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit)? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap(),
+    onSaveAgentProfile: (AgentProfileConfig, Boolean) -> Unit = { _, _ -> },
+    onResetAgentProfile: (CodingAgentKind) -> Unit = {},
+    onApplyAgentProfileToBots: (CodingAgentKind) -> Unit = {},
+    onImportAgentAvatarPhoto: (CodingAgentKind, Uri, (String) -> Unit) -> Unit = { _, _, _ -> }
 ) {
     var selectedTab by remember { mutableStateOf(SettingsTab.ENGINES) }
     var isEditorExpanded by remember { mutableStateOf(endpointForm.editingId != null) }
@@ -208,6 +216,8 @@ fun SettingsScreen(
     var assignBotsSection by remember { mutableStateOf<String?>(null) }
     var editingWorkflow by remember { mutableStateOf<SectionWorkflow?>(null) }
     var assignBotsProfile by remember { mutableStateOf<EndpointConfig?>(null) }
+    var showAgentProfilesSheet by remember { mutableStateOf(false) }
+    var initialEditAgentKind by remember { mutableStateOf<CodingAgentKind?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -861,6 +871,23 @@ fun SettingsScreen(
                         }
 
                         SettingsTab.PROFILES -> {
+                            item(key = "coding_agent_avatars_card") {
+                                CodingAgentAvatarsCard(
+                                    agentProfiles = agentProfiles,
+                                    onOpenAgentProfile = { kind ->
+                                        haptics.tap()
+                                        initialEditAgentKind = kind
+                                        showAgentProfilesSheet = true
+                                    },
+                                    onManageAll = {
+                                        haptics.tap()
+                                        initialEditAgentKind = null
+                                        showAgentProfilesSheet = true
+                                    },
+                                    modifier = Modifier.widthIn(max = 760.dp)
+                                )
+                            }
+
                             item(key = "profiles_header_actions") {
                                 Row(
                                     modifier = Modifier
@@ -1386,6 +1413,22 @@ fun SettingsScreen(
     }
 
     // Dialogs for Routing & Profile Multi-Assign
+    if (showAgentProfilesSheet) {
+        CodingAgentProfilesSheet(
+            agentProfiles = agentProfiles,
+            threads = threads,
+            initialEditKind = initialEditAgentKind,
+            onSaveProfile = onSaveAgentProfile,
+            onResetProfile = onResetAgentProfile,
+            onApplyProfileToBots = onApplyAgentProfileToBots,
+            onImportAvatarPhoto = onImportAgentAvatarPhoto,
+            onDismiss = {
+                showAgentProfilesSheet = false
+                initialEditAgentKind = null
+            }
+        )
+    }
+
     moveTargetBot?.let { bot ->
         MoveBotSectionDialog(
             botTitle = bot.title,

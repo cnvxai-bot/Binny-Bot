@@ -82,9 +82,26 @@ fun AnimatedBotPreview(
     showAmbientGlow: Boolean = false,
     interactive: Boolean = true,
     isThinking: Boolean = false,
+    customAvatarPath: String? = null,
     onTap: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null
 ) {
+    if (!customAvatarPath.isNullOrBlank()) {
+        val loadedPhoto by rememberCustomAvatarBitmap(customAvatarPath)
+        val photoBitmap = loadedPhoto
+        if (photoBitmap != null) {
+            CustomAvatarPhoto(
+                bitmap = photoBitmap,
+                accentHex = accentHex,
+                size = size,
+                shape = shape,
+                showSelectionRing = true,
+                isThinking = isThinking,
+                modifier = modifier
+            )
+            return
+        }
+    }
     if (shape == BotAvatarShape.GROUP_CLUSTER) {
         GroupClusterAvatar(
             size = size,

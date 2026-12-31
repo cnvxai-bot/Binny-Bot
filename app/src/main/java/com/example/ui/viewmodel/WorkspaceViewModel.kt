@@ -11,6 +11,7 @@ import com.example.data.ai.GeminiWorkspaceService
 import com.example.data.ai.OpenAiCompatibleService
 import com.example.data.computer.BotFileWorkspace
 import com.example.data.computer.ScriptExecutionResult
+import com.example.data.local.CustomAvatarStorage
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureCredentialStore
 import com.example.data.local.WorkspaceDatabase
@@ -18,6 +19,7 @@ import com.example.data.network.EndpointProbeService
 import com.example.data.network.RemoteHostHealth
 import com.example.data.notifications.WorkspaceNotificationHelper
 import com.example.data.repository.WorkspaceRepository
+import com.example.domain.model.AgentProfileConfig
 import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
@@ -44,6 +46,7 @@ import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.ToolExecutionLog
 import com.example.domain.model.WorkspaceFileEntry
+import com.example.domain.model.resolveAgentProfile
 import com.example.domain.model.resolveBotEngine
 import com.example.domain.model.resolveBotSection
 import com.example.domain.validation.EndpointValidationResult
@@ -97,6 +100,9 @@ data class MessageTransformState(
 data class ComputerUiState(
     val terminalHistory: List<ShellCommandResult> = emptyList(),
     val isRunningCommand: Boolean = false,
+    val useRealLinuxShell: Boolean = true,
+    val currentWorkingDir: String = "~",
+    val lastExitCode: Int? = null,
     val scriptHistory: List<ScriptExecutionResult> = emptyList(),
     val isRunningScript: Boolean = false,
     val fileScope: FileScope = FileScope.BOT,
@@ -298,7 +304,8 @@ data class WorkspaceUiState(
     val threadStreamStates: Map<String, AiStreamState> = emptyMap(),
     val pendingApprovals: List<PendingToolApproval> = emptyList(),
     val groupMemberIdsByThread: Map<String, List<String>> = emptyMap(),
-    val remoteDesktopState: RemoteDesktopUiState = RemoteDesktopUiState()
+    val remoteDesktopState: RemoteDesktopUiState = RemoteDesktopUiState(),
+    val agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -446,6 +453,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val workspaceFolder = core.prefs.botWorkspaceFolders[thread.id].orEmpty()
             val approvalPolicy = core.prefs.botApprovalPolicies[thread.id] ?: thread.approvalPolicy
             val groupMembers = core.prefs.groupMemberIdsByThread[thread.id] ?: thread.groupMemberIds
+            val resolvedPhoto = core.prefs.botCustomAvatarPaths[thread.id]
+                ?: if (!thread.isGroup) core.prefs.agentProfiles[agentKind]?.customAvatarPath else null
             thread.copy(
                 avatarStyle = style,
                 assignedSection = assignedSection,
@@ -453,7 +462,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 agentKind = agentKind,
                 workspaceFolder = workspaceFolder,
                 approvalPolicy = approvalPolicy,
-                groupMemberIds = groupMembers
+                groupMemberIds = groupMembers,
+                customAvatarPath = resolvedPhoto
             )
         }
         val q = interactive.query.trim().lowercase()
@@ -546,7 +556,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             threadStreamStates = interactive.threadStates,
             pendingApprovals = live.approvals,
             groupMemberIdsByThread = core.prefs.groupMemberIdsByThread,
-            remoteDesktopState = syncedRemote
+            remoteDesktopState = syncedRemote,
+            agentProfiles = core.prefs.agentProfiles
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1217,6 +1228,80 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             refreshWorkspaceFiles()
             _toastEvents.tryEmit("Saved ${title.trim()}")
             recordActivity("Bot Updated", "Updated profile for ${title.trim()}")
+        }
+    }
+
+    fun saveAgentProfile(
+        profile: AgentProfileConfig,
+        applyToMatchingBots: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val updatedCount = repository.saveAgentProfile(profile, applyToMatchingBots)
+            val msg = if (applyToMatchingBots && updatedCount > 0) {
+                "Saved ${profile.displayName} & updated $updatedCount bot${if (updatedCount == 1) "" else "s"}"
+            } else {
+                "Saved ${profile.displayName} profile"
+            }
+            _toastEvents.tryEmit(msg)
+            recordActivity("Agent Profile Saved", "Customized ${profile.displayName} (${profile.kind.shortBadge})")
+        }
+    }
+
+    fun resetAgentProfile(kind: CodingAgentKind) {
+        viewModelScope.launch {
+            repository.resetAgentProfile(kind)
+            _toastEvents.tryEmit("Reset ${kind.displayName} to default")
+        }
+    }
+
+    fun applyAgentProfileToMatchingBots(kind: CodingAgentKind) {
+        viewModelScope.launch {
+            val profile = resolveAgentProfile(kind, uiState.value.agentProfiles)
+            val count = repository.applyAgentProfileToMatchingBots(profile)
+            if (count > 0) {
+                _toastEvents.tryEmit("Applied ${profile.displayName} to $count bot${if (count == 1) "" else "s"}")
+            } else {
+                _toastEvents.tryEmit("No bots currently use ${profile.displayName}")
+            }
+        }
+    }
+
+    fun importAgentAvatarPhoto(kind: CodingAgentKind, uri: Uri, onImported: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val savedPath = CustomAvatarStorage.importAvatarFromUri(
+                context = getApplication(),
+                uri = uri,
+                ownerKey = "agent_${kind.name}"
+            )
+            if (savedPath != null) {
+                onImported(savedPath)
+                _toastEvents.tryEmit("Updated ${kind.displayName} avatar photo")
+            } else {
+                _toastEvents.tryEmit("Could not read selected image")
+            }
+        }
+    }
+
+    fun importBotAvatarPhoto(threadId: String, uri: Uri) {
+        viewModelScope.launch {
+            val savedPath = CustomAvatarStorage.importAvatarFromUri(
+                context = getApplication(),
+                uri = uri,
+                ownerKey = "bot_$threadId"
+            )
+            if (savedPath != null) {
+                repository.setBotCustomAvatarPath(threadId, savedPath)
+                _toastEvents.tryEmit("Updated avatar photo")
+            } else {
+                _toastEvents.tryEmit("Could not read selected image")
+            }
+        }
+    }
+
+    fun removeBotAvatarPhoto(threadId: String) {
+        viewModelScope.launch {
+            repository.setBotCustomAvatarPath(threadId, null)
+            _toastEvents.tryEmit("Removed custom photo")
         }
     }
 
@@ -1893,24 +1978,195 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     // Live Computer, Terminal, Files, Browser & Memory actions
+    fun setRealLinuxShellMode(enabled: Boolean) {
+        val thread = uiState.value.activeThread
+        val cwd = if (enabled && thread != null) {
+            repository.currentLinuxWorkingDir(thread.id)
+        } else {
+            "~"
+        }
+        computerStateFlow.value = computerStateFlow.value.copy(
+            useRealLinuxShell = enabled,
+            currentWorkingDir = cwd
+        )
+    }
+
+    fun stopTerminalCommand() {
+        val cancelled = repository.stopLinuxCommand()
+        if (cancelled) {
+            _toastEvents.tryEmit("Sent SIGKILL to running process")
+        }
+    }
+
     fun runTerminalCommand(rawCommand: String) {
         val thread = uiState.value.activeThread ?: return
         val cmd = rawCommand.trim()
         if (cmd.isEmpty()) return
+        if (cmd == "clear") {
+            clearTerminalHistory()
+            return
+        }
+        val useReal = computerStateFlow.value.useRealLinuxShell
         viewModelScope.launch {
             computerStateFlow.value = computerStateFlow.value.copy(isRunningCommand = true)
-            val result = repository.runShellCommand(thread.id, cmd)
-            val updatedHistory = (computerStateFlow.value.terminalHistory + result).takeLast(40)
+            val result = if (useReal) {
+                repository.runLinuxShellCommand(thread.id, cmd)
+            } else {
+                repository.runShellCommand(thread.id, cmd)
+            }
+            val updatedHistory = (computerStateFlow.value.terminalHistory + result).takeLast(60)
             computerStateFlow.value = computerStateFlow.value.copy(
                 terminalHistory = updatedHistory,
-                isRunningCommand = false
+                isRunningCommand = false,
+                currentWorkingDir = result.workingDir,
+                lastExitCode = result.exitCode
             )
             refreshWorkspaceFiles()
         }
     }
 
     fun clearTerminalHistory() {
-        computerStateFlow.value = computerStateFlow.value.copy(terminalHistory = emptyList())
+        computerStateFlow.value = computerStateFlow.value.copy(
+            terminalHistory = emptyList(),
+            lastExitCode = null
+        )
+    }
+
+    fun runCommandAndPostToChat(
+        rawCommand: String,
+        postToChat: Boolean = true,
+        onComplete: ((ShellCommandResult) -> Unit)? = null
+    ) {
+        val thread = uiState.value.activeThread ?: return
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty()) return
+        if (cmd == "clear") {
+            clearTerminalHistory()
+            return
+        }
+        val useReal = computerStateFlow.value.useRealLinuxShell
+        viewModelScope.launch {
+            computerStateFlow.value = computerStateFlow.value.copy(isRunningCommand = true)
+            val result = if (postToChat) {
+                repository.runCommandAndPostToChat(thread.id, cmd, useRealLinux = useReal)
+            } else if (useReal) {
+                repository.runLinuxShellCommand(thread.id, cmd)
+            } else {
+                repository.runShellCommand(thread.id, cmd)
+            }
+            val updatedHistory = (computerStateFlow.value.terminalHistory + result).takeLast(60)
+            computerStateFlow.value = computerStateFlow.value.copy(
+                terminalHistory = updatedHistory,
+                isRunningCommand = false,
+                currentWorkingDir = result.workingDir,
+                lastExitCode = result.exitCode
+            )
+            refreshWorkspaceFiles()
+            if (!result.isSuccess) {
+                _toastEvents.tryEmit("Command failed (exit ${result.exitCode})")
+            } else if (postToChat) {
+                _toastEvents.tryEmit("Posted output for '$cmd'")
+            }
+            recordActivity(
+                if (result.isSuccess) "Command Executed" else "Command Failed",
+                "$ $cmd (${result.durationMs}ms · exit ${result.exitCode})"
+            )
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun switchBotAgentKind(threadId: String, kind: CodingAgentKind) {
+        val thread = uiState.value.threads.find { it.id == threadId } ?: return
+        viewModelScope.launch {
+            repository.updateBotProfile(
+                threadId = thread.id,
+                title = thread.title,
+                roleLabel = thread.roleLabel,
+                avatarShape = thread.avatarShape,
+                accentHex = thread.accentHex,
+                instruction = thread.systemInstruction,
+                avatarStyle = thread.avatarStyle,
+                agentKind = kind,
+                workspaceFolder = thread.workspaceFolder,
+                approvalPolicy = thread.approvalPolicy,
+                groupMemberIds = thread.groupMemberIds
+            )
+            if (kind == CodingAgentKind.GEMINI_NATIVE) {
+                repository.setBotEndpointAssignment(thread.id, null)
+            }
+            _toastEvents.tryEmit("Switched ${thread.title} to ${kind.displayName}")
+            recordActivity("Agent Switched", "${thread.title} -> ${kind.displayName}")
+        }
+    }
+
+    fun quickConnectCodingAgent(
+        threadId: String,
+        kind: CodingAgentKind,
+        endpointName: String,
+        rawUrl: String,
+        modelName: String,
+        apiKey: String,
+        onError: (String) -> Unit,
+        onSuccess: () -> Unit
+    ) {
+        val thread = uiState.value.threads.find { it.id == threadId } ?: return
+        if (kind == CodingAgentKind.GEMINI_NATIVE) {
+            switchBotAgentKind(threadId, CodingAgentKind.GEMINI_NATIVE)
+            onSuccess()
+            return
+        }
+        val effectiveName = endpointName.trim().ifBlank { kind.displayName }
+        val effectiveModel = modelName.trim().ifBlank { kind.suggestedModel }
+        val validation = EndpointValidator.validate(
+            name = effectiveName,
+            rawUrl = rawUrl,
+            timeoutMsText = "60000",
+            headerKey = "Authorization",
+            endpointType = EndpointType.OPENAI_COMPATIBLE,
+            modelName = effectiveModel
+        )
+        if (!validation.isValid) {
+            val err = validation.urlError ?: validation.modelError ?: validation.nameError ?: "Invalid agent endpoint"
+            onError(err)
+            return
+        }
+        viewModelScope.launch {
+            val config = EndpointConfig(
+                id = "ep-${UUID.randomUUID().toString().take(6)}",
+                name = effectiveName,
+                baseUrl = validation.normalizedUrl,
+                timeoutMs = validation.parsedTimeoutMs,
+                headerKey = "Authorization",
+                isEnabled = true,
+                type = EndpointType.OPENAI_COMPATIBLE,
+                modelName = effectiveModel,
+                hasApiKey = apiKey.isNotBlank(),
+                lastProbeStatus = "Connected via Quick Hub"
+            )
+            val saved = repository.saveEndpoint(
+                config = config,
+                newApiKey = apiKey.takeIf { it.isNotBlank() },
+                clearApiKey = false
+            )
+            repository.updateBotProfile(
+                threadId = thread.id,
+                title = thread.title,
+                roleLabel = thread.roleLabel,
+                avatarShape = thread.avatarShape,
+                accentHex = thread.accentHex,
+                instruction = thread.systemInstruction,
+                avatarStyle = thread.avatarStyle,
+                agentKind = kind,
+                workspaceFolder = thread.workspaceFolder,
+                approvalPolicy = thread.approvalPolicy,
+                groupMemberIds = thread.groupMemberIds
+            )
+            repository.setBotEndpointAssignment(thread.id, saved.id)
+            recordActivity("Agent Connected", "${thread.title} -> ${kind.displayName} (${saved.baseUrl})")
+            _toastEvents.tryEmit("Connected ${thread.title} to ${kind.displayName}")
+            probeEndpoint(saved)
+            onSuccess()
+        }
     }
 
     fun runScriptInConsole(

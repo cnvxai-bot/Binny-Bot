@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
@@ -77,10 +82,12 @@ import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
 import androidx.compose.material.icons.outlined.DeleteOutline
+import com.example.domain.model.AgentProfileConfig
 import com.example.domain.model.BotThread
 import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.SELECTABLE_BOT_SHAPES
 import com.example.domain.model.ToolApprovalPolicy
+import com.example.domain.model.resolveAgentProfile
 import com.example.domain.model.resolveBotSection
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -120,9 +127,18 @@ fun BotProfileSheet(
     onOpenCrewOverview: () -> Unit,
     onOpenSettings: () -> Unit,
     onClearThread: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap(),
+    onUploadAvatarPhoto: (Uri) -> Unit = {},
+    onRemoveAvatarPhoto: () -> Unit = {},
+    onOpenAgentProfiles: (CodingAgentKind) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) onUploadAvatarPhoto(uri)
+    }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showMoveSectionDialog by remember { mutableStateOf(false) }
@@ -300,7 +316,8 @@ fun BotProfileSheet(
                         style = thread.avatarStyle,
                         showAmbientGlow = thread.avatarStyle == BotAvatarStyle.PLUSH,
                         interactive = true,
-                        isThinking = isComputerActive
+                        isThinking = isComputerActive,
+                        customAvatarPath = thread.customAvatarPath
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -315,18 +332,63 @@ fun BotProfileSheet(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Surface(
-                        onClick = { showEditDialog = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.testTag("profile_edit_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = stringResource(R.string.profile_edit),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                        )
+                        Surface(
+                            onClick = { showEditDialog = true },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.testTag("profile_edit_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.profile_edit),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                avatarPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.testTag("profile_upload_photo_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddPhotoAlternate,
+                                    contentDescription = "Upload avatar photo",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (thread.customAvatarPath.isNullOrBlank()) "Photo" else "Change",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    if (!thread.customAvatarPath.isNullOrBlank()) {
+                        TextButton(
+                            onClick = onRemoveAvatarPhoto,
+                            modifier = Modifier.testTag("profile_remove_photo_button")
+                        ) {
+                            Text(
+                                text = "Use Mascot Avatar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(22.dp))
@@ -457,8 +519,11 @@ fun BotProfileSheet(
                             ProfileRowItem(
                                 icon = Icons.Outlined.Code,
                                 label = "Agent Runtime",
-                                trailingValue = thread.agentKind.displayName,
-                                onClick = { showEditDialog = true },
+                                trailingValue = resolveAgentProfile(thread.agentKind, agentProfiles).displayName,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenAgentProfiles(thread.agentKind)
+                                },
                                 modifier = Modifier.testTag("profile_row_agent_kind")
                             )
                             HorizontalDivider(

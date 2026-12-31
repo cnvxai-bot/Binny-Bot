@@ -39,15 +39,47 @@ data class SnippetAnalysisReport(
  */
 object CodeSnippetAnalyzer {
 
+    private const val MAX_CACHE_ENTRIES = 64
+
+    private data class AnalyzeCacheKey(
+        val languageTag: String,
+        val code: String
+    )
+
+    private val analyzeCache = object : LinkedHashMap<AnalyzeCacheKey, SnippetAnalysisReport>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AnalyzeCacheKey, SnippetAnalysisReport>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
     private val IMPORT_REGEX = Regex("""^\s*(?:import|from|using|#include)\s+([^\r\n;]+)""")
     private val TYPE_DECL_REGEX = Regex("""\b(class|interface|object|struct|enum\s+class|sealed\s+(?:class|interface))\s+([A-Za-z_][A-Za-z0-9_]*)""")
     private val FUNC_DECL_REGEX = Regex("""\b(?:fun|def|function|func)\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]""")
     private val JAVA_METHOD_REGEX = Regex("""^\s*(?:public|private|protected|static|final|synchronized|\s)+[A-Za-z0-9_<>,\[\]]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
-    private val URL_REGEX = Regex("""https?://[^\s"'`<>)\]]+""")
-    private val HEX_CONST_REGEX = Regex("""\b0x[0-9a-fA-F_]{2,}\b""")
-    private val BRANCH_TOKEN_REGEX = Regex("""\b(?:if|else|when|switch|case|for|while|catch|try|except|elif)\b|&&|\|\|""")
     private val SECRET_HINT_REGEX = Regex("""(?i)\b(?:api[_-]?key|secret|token|password|passwd|private[_-]?key)\s*[:=]\s*["'][^"']{6,}["']""")
     private val SANITIZE_FILE_REGEX = Regex("[^A-Za-z0-9_\\-]")
+
+    private val BRANCH_KEYWORDS = hashSetOf(
+        "if", "else", "when", "switch", "case", "for", "while", "catch", "try", "except", "elif"
+    )
+    private val JAVA_SKIP_METHODS = hashSetOf("if", "for", "while", "switch", "catch")
+
+    private val IMPORT_KEYWORDS = hashSetOf("import", "from", "using")
+    private val TYPE_KEYWORDS = hashSetOf("class", "interface", "object", "struct")
+    private val FUNC_KEYWORDS = hashSetOf("fun", "def", "function", "func")
+    private val ASYNC_WORDS = hashSetOf("coroutine", "suspend", "launch", "async", "await", "stateflow", "thread")
+    private val NETWORK_WORDS = hashSetOf("okhttp", "retrofit", "httpurlconnection", "fetch", "curl", "requests")
+    private val CRYPTO_WORDS = hashSetOf("base64", "sha256", "cipher", "aes", "hmac", "hashlib", "messagedigest")
+    private val FILE_WORDS = hashSetOf("file", "open", "readtext", "writetext", "inputstream", "sharedpreferences", "datastore")
+    private val DB_WORDS = hashSetOf("select", "insert", "update", "roomdatabase", "dao", "entity")
+    private val JSON_WORDS = hashSetOf("jsonobject", "serializable", "gson", "moshi", "loads", "dumps")
+    private val EXEC_WORDS = hashSetOf("processbuilder", "subprocess", "eval", "exec", "getruntime", "forname", "getdeclaredmethod")
+    private val SECRET_WORDS = hashSetOf("apikey", "api_key", "secret", "token", "password", "passwd", "privatekey", "private_key")
+    private val COMPOSE_WORDS = hashSetOf("composable", "scaffold", "lazycolumn", "remember", "modifier")
+    private val TLS_WORDS = hashSetOf("trustmanager", "allowallhostnameverifier", "verify")
+
+    fun clearCache() {
+        synchronized(analyzeCache) { analyzeCache.clear() }
+    }
 
     fun resolveExtension(languageTag: String?): String = when (normalizeTag(languageTag)) {
         "kt", "kotlin", "kts" -> "kt"
@@ -102,8 +134,12 @@ object CodeSnippetAnalyzer {
     fun suggestFileName(languageTag: String?, code: String): String {
         val ext = resolveExtension(languageTag)
         val typeMatch = TYPE_DECL_REGEX.find(code)?.groupValues?.getOrNull(2)
-        val funcMatch = FUNC_DECL_REGEX.find(code)?.groupValues?.getOrNull(1)
-        val baseRaw = typeMatch ?: funcMatch ?: "snippet"
+        val funcMatch = if (typeMatch == null) FUNC_DECL_REGEX.find(code)?.groupValues?.getOrNull(1) else null
+        return formatSuggestedFileName(typeMatch ?: funcMatch, ext)
+    }
+
+    private fun formatSuggestedFileName(symbolName: String?, ext: String): String {
+        val baseRaw = symbolName ?: "snippet"
         val safeBase = baseRaw
             .replace(SANITIZE_FILE_REGEX, "_")
             .trim('_')
@@ -123,138 +159,309 @@ object CodeSnippetAnalyzer {
     }
 
     fun analyze(languageTag: String?, code: String): SnippetAnalysisReport {
-        val ext = resolveExtension(languageTag)
+        val normTag = normalizeTag(languageTag)
+        val cacheKey = AnalyzeCacheKey(normTag, code)
+        synchronized(analyzeCache) {
+            analyzeCache[cacheKey]?.let { return it }
+        }
+
+        val ext = resolveExtension(normTag)
         val mime = resolveMimeType(ext)
-        val label = resolveLanguageLabel(languageTag)
-        val lines = if (code.isEmpty()) emptyList() else code.replace("\r\n", "\n").split('\n')
-        val lineCount = lines.size
+        val label = resolveLanguageLabel(normTag)
+        val codeLen = code.length
+
+        var lineCount = 0
         var nonEmptyLines = 0
         var commentLines = 0
         var inBlockComment = false
+        var complexityScore = 1
 
         val imports = LinkedHashSet<String>()
-        val symbols = mutableListOf<SnippetSymbol>()
+        val symbols = ArrayList<SnippetSymbol>(16)
+        val urls = LinkedHashSet<String>()
+        val constants = LinkedHashSet<String>()
         val isJavaLike = ext == "java" || ext == "js" || ext == "ts"
 
-        for ((index, rawLine) in lines.withIndex()) {
-            val trimmed = rawLine.trim()
-            if (trimmed.isNotEmpty()) nonEmptyLines++
+        var hasSecretHint = false
+        var hasNetwork = false
+        var hasAsync = false
+        var hasCompose = false
+        var hasCrypto = false
+        var hasFileIo = false
+        var hasDatabase = false
+        var hasJson = false
+        var hasDynamicExec = false
+        var hasTlsBypass = false
+        var hasSqlInterpolation = false
+        var sawDollarOrConcat = false
+        var sawSelectOrDeleteFrom = false
 
-            if (inBlockComment) {
-                commentLines++
-                if ("*/" in trimmed) inBlockComment = false
-                continue
-            }
-            if (trimmed.startsWith("/*")) {
-                commentLines++
-                if ("*/" !in trimmed) inBlockComment = true
-                continue
-            }
-            if (trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("<!--") || trimmed.startsWith("-- ")) {
-                commentLines++
-                continue
-            }
+        var pos = 0
+        var lineIndex = 0
+        while (pos < codeLen) {
+            val nl = code.indexOf('\n', pos)
+            val rawLineEnd = if (nl >= 0) nl else codeLen
+            val lineEnd = if (rawLineEnd > pos && code[rawLineEnd - 1] == '\r') rawLineEnd - 1 else rawLineEnd
+            val nextPos = if (nl >= 0) nl + 1 else codeLen
+            lineCount++
 
-            if (imports.size < 25) {
-                IMPORT_REGEX.find(rawLine)?.groupValues?.getOrNull(1)?.trim()?.let { imp ->
-                    if (imp.isNotEmpty()) imports.add(imp.take(80))
-                }
-            }
+            var trimStart = pos
+            while (trimStart < lineEnd && (code[trimStart] == ' ' || code[trimStart] == '\t')) trimStart++
+            var trimEnd = lineEnd
+            while (trimEnd > trimStart && (code[trimEnd - 1] == ' ' || code[trimEnd - 1] == '\t')) trimEnd--
 
-            if (symbols.size < 40) {
-                TYPE_DECL_REGEX.find(rawLine)?.let { m ->
-                    val kind = m.groupValues[1].replaceFirstChar { it.uppercaseChar() }
-                    symbols.add(SnippetSymbol(kind = kind, name = m.groupValues[2], line = index + 1))
-                }
-                FUNC_DECL_REGEX.find(rawLine)?.let { m ->
-                    symbols.add(SnippetSymbol(kind = "Function", name = m.groupValues[1], line = index + 1))
-                } ?: if (isJavaLike) {
-                    JAVA_METHOD_REGEX.find(rawLine)?.let { m ->
-                        val name = m.groupValues[1]
-                        if (name !in setOf("if", "for", "while", "switch", "catch")) {
-                            symbols.add(SnippetSymbol(kind = "Method", name = name, line = index + 1))
-                        }
+            val trimmedLen = trimEnd - trimStart
+            var isCommentLine = false
+            if (trimmedLen > 0) {
+                nonEmptyLines++
+                val first = code[trimStart]
+                val second = if (trimStart + 1 < trimEnd) code[trimStart + 1] else '\u0000'
+                isCommentLine = when {
+                    inBlockComment -> {
+                        if (indexOfCloseBlockComment(code, trimStart, trimEnd) >= 0) inBlockComment = false
+                        true
                     }
-                } else {
-                    Unit
+                    first == '/' && second == '*' -> {
+                        if (indexOfCloseBlockComment(code, trimStart + 2, trimEnd) < 0) inBlockComment = true
+                        true
+                    }
+                    (first == '/' && second == '/') ||
+                        first == '#' ||
+                        (first == '<' && code.regionMatches(trimStart, "<!--", 0, 4, false)) ||
+                        (first == '-' && second == '-' && trimStart + 2 < trimEnd && code[trimStart + 2] == ' ') -> true
+                    else -> false
+                }
+                if (isCommentLine) commentLines++
+            }
+
+            // Single-pass scan for imports, declarations, branches, hex constants, URLs, and pattern keywords
+            var lineHasAssign = false
+            var lineHasQuote = false
+            var lineMayHaveSecret = false
+            var lineHasParen = false
+            var lineHadSymbol = false
+
+            var i = trimStart
+            val lineNum = lineIndex + 1
+            while (i < trimEnd) {
+                val c = code[i]
+                when {
+                    c == '$' -> {
+                        sawDollarOrConcat = true
+                        i++
+                    }
+                    c == '=' || c == ':' -> {
+                        lineHasAssign = true
+                        i++
+                    }
+                    c == '"' || c == '\'' -> {
+                        lineHasQuote = true
+                        i++
+                    }
+                    c == '(' -> {
+                        lineHasParen = true
+                        i++
+                    }
+                    c == '+' && i + 1 < trimEnd && code[i + 1] == ' ' && i > trimStart && code[i - 1] == ' ' -> {
+                        sawDollarOrConcat = true
+                        i++
+                    }
+                    c == '%' && i + 1 < trimEnd && code[i + 1] == 's' -> {
+                        sawDollarOrConcat = true
+                        i += 2
+                    }
+                    c == '0' && i + 3 < trimEnd && (code[i + 1] == 'x' || code[i + 1] == 'X') &&
+                        (i == trimStart || !isIdentPart(code[i - 1])) -> {
+                        var end = i + 2
+                        while (end < trimEnd && isHexOrUnderscore(code[end])) end++
+                        if (end - (i + 2) >= 2 && (end >= trimEnd || !isIdentPart(code[end]))) {
+                            if (constants.size < 12) constants.add(code.substring(i, end))
+                        }
+                        i = end
+                    }
+                    c == '&' && i + 1 < trimEnd && code[i + 1] == '&' -> {
+                        complexityScore++
+                        i += 2
+                    }
+                    c == '|' && i + 1 < trimEnd && code[i + 1] == '|' -> {
+                        complexityScore++
+                        i += 2
+                    }
+                    (c == 'h' || c == 'H') &&
+                        (code.regionMatches(i, "https://", 0, 8, ignoreCase = true) ||
+                            code.regionMatches(i, "http://", 0, 7, ignoreCase = true)) -> {
+                        var end = i
+                        while (end < trimEnd && !isUrlStopChar(code[end])) end++
+                        if (urls.size < 12) urls.add(code.substring(i, end))
+                        hasNetwork = true
+                        i = end
+                    }
+                    isIdentStart(c) -> {
+                        var end = i + 1
+                        while (end < trimEnd && isIdentPart(code[end])) end++
+                        val wordLen = end - i
+                        if (wordLen in 2..24) {
+                            val word = code.substring(i, end)
+                            // Fast exact-case branch + declaration check
+                            if (wordLen <= 6 && word in BRANCH_KEYWORDS) {
+                                complexityScore++
+                            }
+                            if (!isCommentLine) {
+                                if (i == trimStart && imports.size < 25 && word in IMPORT_KEYWORDS) {
+                                    var impStart = end
+                                    while (impStart < trimEnd && (code[impStart] == ' ' || code[impStart] == '\t')) impStart++
+                                    var impEnd = impStart
+                                    while (impEnd < trimEnd && code[impEnd] != ';') impEnd++
+                                    while (impEnd > impStart && code[impEnd - 1].isWhitespace()) impEnd--
+                                    if (impEnd > impStart) {
+                                        imports.add(code.substring(impStart, minOf(impEnd, impStart + 80)))
+                                    }
+                                }
+                                if (symbols.size < 40) {
+                                    if (word in TYPE_KEYWORDS || (word == "enum" && code.regionMatches(end, " class", 0, 6, false))) {
+                                        val isEnumClass = word == "enum"
+                                        val kind = if (isEnumClass) "Enum class" else word.replaceFirstChar { it.uppercaseChar() }
+                                        var ns = if (isEnumClass) end + 6 else end
+                                        while (ns < trimEnd && (code[ns] == ' ' || code[ns] == '\t')) ns++
+                                        if (ns < trimEnd && isIdentStart(code[ns])) {
+                                            var ne = ns + 1
+                                            while (ne < trimEnd && isIdentPart(code[ne])) ne++
+                                            symbols.add(SnippetSymbol(kind = kind, name = code.substring(ns, ne), line = lineNum))
+                                        }
+                                    } else if (word in FUNC_KEYWORDS) {
+                                        var ns = end
+                                        while (ns < trimEnd && (code[ns] == ' ' || code[ns] == '\t')) ns++
+                                        if (ns < trimEnd && isIdentStart(code[ns])) {
+                                            var ne = ns + 1
+                                            while (ne < trimEnd && isIdentPart(code[ne])) ne++
+                                            var afterName = ne
+                                            while (afterName < trimEnd && (code[afterName] == ' ' || code[afterName] == '\t')) afterName++
+                                            if (afterName < trimEnd && (code[afterName] == '(' || code[afterName] == '<')) {
+                                                symbols.add(SnippetSymbol(kind = "Function", name = code.substring(ns, ne), line = lineNum))
+                                                lineHadSymbol = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Lowercase once only when needed for pattern/security keyword sets
+                            val lowerWord = if (hasUppercaseAscii(code, i, end)) word.lowercase(Locale.ROOT) else word
+                            if (!hasNetwork && lowerWord in NETWORK_WORDS) hasNetwork = true
+                            if (!hasAsync && lowerWord in ASYNC_WORDS) hasAsync = true
+                            if (!hasCompose && lowerWord in COMPOSE_WORDS) hasCompose = true
+                            if (!hasCrypto && lowerWord in CRYPTO_WORDS) hasCrypto = true
+                            if (!hasFileIo && lowerWord in FILE_WORDS) hasFileIo = true
+                            if (!hasDatabase && lowerWord in DB_WORDS) {
+                                hasDatabase = true
+                                if (lowerWord == "select") sawSelectOrDeleteFrom = true
+                            }
+                            if (lowerWord == "delete" && code.regionMatches(end, " from", 0, 5, true)) {
+                                hasDatabase = true
+                                sawSelectOrDeleteFrom = true
+                            }
+                            if (!hasJson && lowerWord in JSON_WORDS) hasJson = true
+                            if (!hasDynamicExec && lowerWord in EXEC_WORDS) hasDynamicExec = true
+                            if (!hasTlsBypass && lowerWord in TLS_WORDS) {
+                                if (lowerWord != "verify" || code.regionMatches(end, "=false", 0, 6, true)) {
+                                    hasTlsBypass = true
+                                }
+                            }
+                            if (!hasSecretHint && !lineMayHaveSecret && lowerWord in SECRET_WORDS) {
+                                lineMayHaveSecret = true
+                            }
+                        }
+                        i = end
+                    }
+                    else -> i++
                 }
             }
+
+            if (!isCommentLine && isJavaLike && !lineHadSymbol && lineHasParen && symbols.size < 40) {
+                val lineStr = code.substring(pos, lineEnd)
+                JAVA_METHOD_REGEX.find(lineStr)?.let { m ->
+                    val name = m.groupValues[1]
+                    if (name !in JAVA_SKIP_METHODS) {
+                        symbols.add(SnippetSymbol(kind = "Method", name = name, line = lineNum))
+                    }
+                }
+            }
+
+            if (!hasSecretHint && lineMayHaveSecret && lineHasAssign && lineHasQuote) {
+                if (SECRET_HINT_REGEX.containsMatchIn(code.substring(trimStart, trimEnd))) {
+                    hasSecretHint = true
+                }
+            }
+
+            pos = nextPos
+            lineIndex++
         }
 
-        val complexityScore = 1 + BRANCH_TOKEN_REGEX.findAll(code).count()
+        if (sawSelectOrDeleteFrom && sawDollarOrConcat) {
+            hasSqlInterpolation = true
+        }
+
         val complexityLabel = when {
             complexityScore <= 5 -> "Low"
             complexityScore <= 14 -> "Moderate"
             else -> "High"
         }
 
-        val urls = URL_REGEX.findAll(code).map { it.value }.distinct().take(12).toList()
-        val constants = HEX_CONST_REGEX.findAll(code).map { it.value }.distinct().take(12).toList()
+        val patterns = ArrayList<String>(8)
+        if (hasNetwork) patterns.add("Network / HTTP")
+        if (hasAsync) patterns.add("Async / Concurrency")
+        if (hasCompose) patterns.add("Compose UI")
+        if (hasCrypto) patterns.add("Crypto / Encoding")
+        if (hasFileIo) patterns.add("File / Storage I/O")
+        if (hasDatabase) patterns.add("Database / SQL")
+        if (hasJson) patterns.add("JSON / Serialization")
+        if (hasDynamicExec) patterns.add("Dynamic Exec / Reflection")
 
-        val lower = code.lowercase(Locale.ROOT)
-        val patterns = buildList {
-            if (anyContains(lower, "okhttp", "retrofit", "httpurlconnection", "fetch(", "curl ", "requests.", "https://", "http://")) {
-                add("Network / HTTP")
-            }
-            if (anyContains(lower, "coroutine", "suspend ", "launch(", "async", "await ", "flow<", "stateflow", "thread(")) {
-                add("Async / Concurrency")
-            }
-            if (anyContains(lower, "@composable", "scaffold(", "lazycolumn", "remember(", "modifier.")) {
-                add("Compose UI")
-            }
-            if (anyContains(lower, "base64", "sha256", "sha-256", "cipher", "aes", "hmac", "hashlib", "messagedigest")) {
-                add("Crypto / Encoding")
-            }
-            if (anyContains(lower, "file(", "open(", "readtext", "writetext", "inputstream", "sharedpreferences", "datastore")) {
-                add("File / Storage I/O")
-            }
-            if (anyContains(lower, "select ", "insert ", "update ", "delete from", "roomdatabase", "@dao", "@entity")) {
-                add("Database / SQL")
-            }
-            if (anyContains(lower, "jsonobject", "json.loads", "json.dumps", "@serializable", "gson", "moshi")) {
-                add("JSON / Serialization")
-            }
-            if (anyContains(lower, "runtime.getruntime", "processbuilder", "subprocess", "eval(", "exec(", "class.forname", "getdeclaredmethod")) {
-                add("Dynamic Exec / Reflection")
-            }
+        val securityHints = ArrayList<String>(5)
+        if (hasSecretHint) {
+            securityHints.add("Possible hardcoded secret/token literal detected.")
+        }
+        if (urls.any { it.startsWith("http://", ignoreCase = true) && !it.contains("127.0.0.1") && !it.contains("localhost") }) {
+            securityHints.add("Plaintext HTTP endpoint detected (prefer HTTPS).")
+        }
+        if (hasDynamicExec) {
+            securityHints.add("Dynamic execution call found — validate untrusted inputs.")
+        }
+        if (hasSqlInterpolation) {
+            securityHints.add("Check dynamic SQL queries for parameterization.")
+        }
+        if (hasTlsBypass) {
+            securityHints.add("Possible TLS certificate verification bypass.")
         }
 
-        val securityHints = buildList {
-            if (SECRET_HINT_REGEX.containsMatchIn(code)) {
-                add("Possible hardcoded secret/token literal detected.")
-            }
-            if (urls.any { it.startsWith("http://") && !it.contains("127.0.0.1") && !it.contains("localhost") }) {
-                add("Plaintext HTTP endpoint detected (prefer HTTPS).")
-            }
-            if (anyContains(lower, "runtime.getruntime", "processbuilder", "subprocess", "eval(", "exec(")) {
-                add("Dynamic execution call found — validate untrusted inputs.")
-            }
-            if (anyContains(lower, "select ", "delete from") && anyContains(code, "\$", "%s", " + ")) {
-                add("Check dynamic SQL queries for parameterization.")
-            }
-            if (anyContains(lower, "trustmanager", "allowallhostnameverifier", "verify=false")) {
-                add("Possible TLS certificate verification bypass.")
-            }
-        }
+        // Reuse extracted symbols for suggestedFileName to eliminate duplicate regex scans
+        val preferredSymbol = symbols.firstOrNull { it.kind != "Function" && it.kind != "Method" }?.name
+            ?: symbols.firstOrNull { it.kind == "Function" }?.name
+        val suggestedName = formatSuggestedFileName(preferredSymbol, ext)
 
-        return SnippetAnalysisReport(
+        val report = SnippetAnalysisReport(
             languageLabel = label,
             fileExtension = ext,
             mimeType = mime,
-            suggestedFileName = suggestFileName(languageTag, code),
+            suggestedFileName = suggestedName,
             lineCount = lineCount,
             nonEmptyLines = nonEmptyLines,
             commentLines = commentLines,
-            charCount = code.length,
+            charCount = codeLen,
             complexityScore = complexityScore,
             complexityLabel = complexityLabel,
             imports = imports.toList(),
             symbols = symbols,
-            urls = urls,
-            constants = constants,
+            urls = urls.toList(),
+            constants = constants.toList(),
             detectedPatterns = patterns,
             securityHints = securityHints
         )
+
+        synchronized(analyzeCache) {
+            analyzeCache[cacheKey] = report
+        }
+        return report
     }
 
     fun buildReverseEngineerPrompt(
@@ -280,8 +487,31 @@ object CodeSnippetAnalyzer {
         }
     }
 
-    private fun anyContains(text: String, vararg needles: String): Boolean =
-        needles.any { text.contains(it) }
+    private fun indexOfCloseBlockComment(text: String, start: Int, end: Int): Int {
+        var i = start
+        val limit = end - 1
+        while (i < limit) {
+            if (text[i] == '*' && text[i + 1] == '/') return i
+            i++
+        }
+        return -1
+    }
+
+    private fun hasUppercaseAscii(text: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            if (text[i] in 'A'..'Z') return true
+            i++
+        }
+        return false
+    }
+
+    private fun isIdentStart(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z') || c == '_'
+    private fun isIdentPart(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '_'
+    private fun isHexOrUnderscore(c: Char): Boolean =
+        (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F') || c == '_'
+    private fun isUrlStopChar(c: Char): Boolean =
+        c <= ' ' || c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' || c == ')' || c == ']'
 
     private fun normalizeTag(languageTag: String?): String =
         languageTag?.trim()?.lowercase(Locale.ROOT).orEmpty()

@@ -144,7 +144,9 @@ fun BotDesktopScreen(
     onRefreshRemoteScreen: () -> Unit = {},
     onSendRemotePointer: (String, Float, Float) -> Unit = { _, _, _ -> },
     onSendRemoteKeyOrText: (String?, String?) -> Unit = { _, _ -> },
-    onRunRemoteShell: (String) -> Unit = {}
+    onRunRemoteShell: (String) -> Unit = {},
+    onSetRealLinuxShellMode: (Boolean) -> Unit = {},
+    onStopTerminalCommand: () -> Unit = {}
 ) {
     var phase by remember(thread.id, playConnectionIntro) {
         mutableStateOf(if (playConnectionIntro) ConnectionPhase.INTRO else ConnectionPhase.DESKTOP)
@@ -255,7 +257,8 @@ fun BotDesktopScreen(
                     eyeStyleArch = thread.avatarStyle == BotAvatarStyle.FLAT,
                     animated = true,
                     interactive = true,
-                    isThinking = isBotStreaming
+                    isThinking = isBotStreaming,
+                    customAvatarPath = thread.customAvatarPath
                 )
                 Text(
                     text = thread.title,
@@ -413,6 +416,8 @@ fun BotDesktopScreen(
                                 onTakeControl = { hasControl = true },
                                 onRunCommand = onRunCommand,
                                 onClearTerminal = onClearTerminal,
+                                onSetRealLinuxShellMode = onSetRealLinuxShellMode,
+                                onStopTerminalCommand = onStopTerminalCommand,
                                 onSelectFileScope = onSelectFileScope,
                                 onRefreshFiles = onRefreshFiles,
                                 onOpenFile = onOpenFile,
@@ -596,6 +601,8 @@ private fun LiveDesktopFrame(
     onTakeControl: () -> Unit,
     onRunCommand: (String) -> Unit,
     onClearTerminal: () -> Unit,
+    onSetRealLinuxShellMode: (Boolean) -> Unit,
+    onStopTerminalCommand: () -> Unit,
     onSelectFileScope: (FileScope) -> Unit,
     onRefreshFiles: () -> Unit,
     onOpenFile: (String) -> Unit,
@@ -682,7 +689,11 @@ private fun LiveDesktopFrame(
 
                 val isLight = activeApp == DesktopApp.TERMINAL || activeApp == DesktopApp.BROWSER
                 val title = when (activeApp) {
-                    DesktopApp.TERMINAL -> "Terminal — $botSlug@sandbox"
+                    DesktopApp.TERMINAL -> if (computerState.useRealLinuxShell) {
+                        "Terminal — $botSlug@android:${computerState.currentWorkingDir}"
+                    } else {
+                        "Terminal — $botSlug@sandbox"
+                    }
                     DesktopApp.SCRIPT_CONSOLE -> "Script Console — Python & Bash"
                     DesktopApp.BROWSER -> computerState.browserResult?.title ?: "New Tab — OpenCode Browser"
                     DesktopApp.FILES -> "Library — ${computerState.fileScope.label}"
@@ -707,7 +718,12 @@ private fun LiveDesktopFrame(
                             showInputTrigger = keyboardTrigger,
                             onRunCommand = onRunCommand,
                             onClearTerminal = onClearTerminal,
-                            onTakeControl = onTakeControl
+                            onTakeControl = onTakeControl,
+                            toolLogs = toolLogs,
+                            onSetRealLinuxMode = onSetRealLinuxShellMode,
+                            onStopCommand = onStopTerminalCommand,
+                            onClearToolLogs = onClearToolLogs,
+                            onAskBotAboutLog = onAskBotAboutSnippet
                         )
 
                         DesktopApp.SCRIPT_CONSOLE -> ScriptConsolePanel(

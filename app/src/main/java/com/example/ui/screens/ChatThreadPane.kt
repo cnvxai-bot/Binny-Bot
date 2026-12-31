@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -181,7 +182,10 @@ fun ChatThreadPane(
     pendingApprovals: List<PendingToolApproval> = emptyList(),
     onResolveToolApproval: (String, String, ApprovalResolution) -> Unit = { _, _, _ -> },
     onOpenRunningBots: () -> Unit = {},
-    onAskReviewHelp: (ChatMessage?) -> Unit = {}
+    onAskReviewHelp: (ChatMessage?) -> Unit = {},
+    onOpenAgentHub: () -> Unit = {},
+    onOpenQuickCommand: () -> Unit = {},
+    onOpenQuickReview: () -> Unit = {}
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     var showTemplateManager by remember { mutableStateOf(false) }
@@ -296,7 +300,8 @@ fun ChatThreadPane(
                         tiltInPicker = activeThread.avatarStyle == BotAvatarStyle.FLAT,
                         animated = true,
                         isThinking = isBotThinking,
-                        externalReactionTrigger = headerBounceCount
+                        externalReactionTrigger = headerBounceCount,
+                        customAvatarPath = activeThread.customAvatarPath
                     )
                 }
                 Column(
@@ -531,58 +536,6 @@ fun ChatThreadPane(
             thickness = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
         )
-
-        // Group Chat member strip
-        if (activeThread?.isGroup == true) {
-            val members = remember(activeThread.groupMemberIds, availableBots) {
-                activeThread.groupMemberIds.mapNotNull { id -> availableBots.find { it.id == id } }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .testTag("group_members_strip"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Groups,
-                    contentDescription = "Group chat",
-                    tint = Color(activeThread.accentHex),
-                    modifier = Modifier.size(16.dp)
-                )
-                members.forEach { member ->
-                    Surface(
-                        onClick = { onOpenSpawnedBot(member.id) },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, Color(member.accentHex).copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("group_member_chip_${member.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            BotAvatar(
-                                shape = member.avatarShape,
-                                accentHex = member.accentHex,
-                                size = 16.dp,
-                                style = member.avatarStyle,
-                                animated = false
-                            )
-                            Text(
-                                text = "${member.title} · ${member.agentKind.shortBadge}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
 
         if (pendingApprovals.isNotEmpty()) {
             PendingApprovalsBanner(
@@ -1508,6 +1461,7 @@ private fun EmptyThreadState(
                     animated = true,
                     interactive = true,
                     isThinking = isThinking,
+                    customAvatarPath = thread.customAvatarPath,
                     modifier = Modifier.testTag("empty_state_hero_avatar")
                 )
             }

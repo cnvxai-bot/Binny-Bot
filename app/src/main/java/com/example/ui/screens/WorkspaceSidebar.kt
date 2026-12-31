@@ -562,6 +562,7 @@ private fun FeaturedGridBotItem(
                     animated = true,
                     isThinking = isThinking,
                     externalReactionTrigger = bounceCount,
+                    customAvatarPath = thread.customAvatarPath,
                     onAvatarLongPress = {
                         bounceCount++
                         showQuickMenu = true
@@ -912,10 +913,10 @@ private fun SidebarSectionRow(
                     .padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                val wf = workflow
-                if (hasConfiguredWorkflow && wf != null && !wf.description.isNullOrBlank()) {
+                val wfDescription = workflow?.description
+                if (hasConfiguredWorkflow && !wfDescription.isNullOrBlank()) {
                     Text(
-                        text = wf.description,
+                        text = wfDescription,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                         maxLines = 2,
@@ -1022,6 +1023,7 @@ private fun CompactSectionBotRow(
                     animated = isThinking,
                     isThinking = isThinking,
                     externalReactionTrigger = bounceCount,
+                    customAvatarPath = thread.customAvatarPath,
                     onAvatarLongPress = {
                         bounceCount++
                         showQuickMenu = true

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,9 +40,11 @@ import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.CodeSnippetPayload
 import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.FileScope
 import com.example.domain.model.ToolApprovalPolicy
+import com.example.ui.components.CodeSnippetInspectorSheet
 import com.example.ui.viewmodel.WorkspaceUiState
 import kotlinx.coroutines.launch
 
@@ -129,7 +132,27 @@ fun WorkspaceScreen(
     onRefreshRemoteScreen: () -> Unit = {},
     onSendRemotePointer: (String, Float, Float) -> Unit = { _, _, _ -> },
     onSendRemoteKeyOrText: (String?, String?) -> Unit = { _, _ -> },
-    onRunRemoteShell: (String) -> Unit = {}
+    onRunRemoteShell: (String) -> Unit = {},
+    onRunCommandAndPostToChat: (String, Boolean) -> Unit = { _, _ -> },
+    onSwitchBotAgentKind: (String, CodingAgentKind) -> Unit = { _, _ -> },
+    onQuickConnectCodingAgent: (
+        threadId: String,
+        kind: CodingAgentKind,
+        endpointName: String,
+        rawUrl: String,
+        modelName: String,
+        apiKey: String,
+        onError: (String) -> Unit,
+        onSuccess: () -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onSetRealLinuxShellMode: (Boolean) -> Unit = {},
+    onStopTerminalCommand: () -> Unit = {},
+    onSaveAgentProfile: (com.example.domain.model.AgentProfileConfig, Boolean) -> Unit = { _, _ -> },
+    onResetAgentProfile: (CodingAgentKind) -> Unit = {},
+    onApplyAgentProfileToBots: (CodingAgentKind) -> Unit = {},
+    onImportAgentAvatarPhoto: (CodingAgentKind, Uri, (String) -> Unit) -> Unit = { _, _, _ -> },
+    onImportBotAvatarPhoto: (String, Uri) -> Unit = { _, _ -> },
+    onRemoveBotAvatarPhoto: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showNotifications by remember { mutableStateOf(false) }
@@ -140,6 +163,12 @@ fun WorkspaceScreen(
     var pendingCreateSection by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showBotProfileSheet by remember { mutableStateOf(false) }
+    var showAgentHubSheet by remember { mutableStateOf(false) }
+    var showAgentProfilesSheet by remember { mutableStateOf(false) }
+    var initialEditAgentKind by remember { mutableStateOf<CodingAgentKind?>(null) }
+    var showQuickCommandSheet by remember { mutableStateOf(false) }
+    var showQuickReviewSheet by remember { mutableStateOf(false) }
+    var quickInspectedSnippet by remember { mutableStateOf<CodeSnippetPayload?>(null) }
     var showDesktopScreen by remember { mutableStateOf(false) }
     var desktopInitialApp by remember { mutableStateOf(DesktopApp.TERMINAL) }
     var desktopPlayIntro by remember { mutableStateOf(true) }
@@ -308,7 +337,10 @@ fun WorkspaceScreen(
                         onOpenRunningBots = { showRunningBotsDialog = true },
                         onAskReviewHelp = { replyMsg ->
                             reviewTargetState = true to replyMsg
-                        }
+                        },
+                        onOpenAgentHub = { showAgentHubSheet = true },
+                        onOpenQuickCommand = { showQuickCommandSheet = true },
+                        onOpenQuickReview = { showQuickReviewSheet = true }
                     )
                 }
             }
@@ -455,7 +487,10 @@ fun WorkspaceScreen(
                     onOpenRunningBots = { showRunningBotsDialog = true },
                     onAskReviewHelp = { replyMsg ->
                         reviewTargetState = true to replyMsg
-                    }
+                    },
+                    onOpenAgentHub = { showAgentHubSheet = true },
+                    onOpenQuickCommand = { showQuickCommandSheet = true },
+                    onOpenQuickReview = { showQuickReviewSheet = true }
                 )
             }
         }
@@ -479,6 +514,9 @@ fun WorkspaceScreen(
                 onSendMessage(snippet)
             },
             onRunTriage = { onRunTriage(null) },
+            onOpenAgentHub = { showAgentHubSheet = true },
+            onOpenQuickCommand = { showQuickCommandSheet = true },
+            onOpenQuickReview = { showQuickReviewSheet = true },
             onDismiss = { showAttachSheet = false }
         )
     }
@@ -605,7 +643,14 @@ fun WorkspaceScreen(
             onOpenCrewOverview = onOpenCrewOverview,
             onOpenSettings = onOpenSettings,
             onClearThread = onClearActiveThread,
-            onDismiss = { showBotProfileSheet = false }
+            onDismiss = { showBotProfileSheet = false },
+            agentProfiles = uiState.agentProfiles,
+            onUploadAvatarPhoto = { uri -> onImportBotAvatarPhoto(activeThread.id, uri) },
+            onRemoveAvatarPhoto = { onRemoveBotAvatarPhoto(activeThread.id) },
+            onOpenAgentProfiles = { kind ->
+                initialEditAgentKind = kind
+                showAgentProfilesSheet = true
+            }
         )
     }
 
@@ -648,7 +693,96 @@ fun WorkspaceScreen(
             onRefreshRemoteScreen = onRefreshRemoteScreen,
             onSendRemotePointer = onSendRemotePointer,
             onSendRemoteKeyOrText = onSendRemoteKeyOrText,
-            onRunRemoteShell = onRunRemoteShell
+            onRunRemoteShell = onRunRemoteShell,
+            onSetRealLinuxShellMode = onSetRealLinuxShellMode,
+            onStopTerminalCommand = onStopTerminalCommand
+        )
+    }
+
+    if (showAgentHubSheet && activeThread != null) {
+        QuickCodingAgentSheet(
+            activeThread = activeThread,
+            activeEngineLabel = uiState.activeEngineLabel,
+            endpoints = uiState.endpoints,
+            onSwitchAgentKind = { kind -> onSwitchBotAgentKind(activeThread.id, kind) },
+            onAssignExistingEndpoint = { epId -> onAssignEndpointToBot(activeThread.id, epId) },
+            onQuickConnectEndpoint = { kind, name, url, model, apiKey, onError, onSuccess ->
+                onQuickConnectCodingAgent(activeThread.id, kind, name, url, model, apiKey, onError, onSuccess)
+            },
+            onOpenSettings = onOpenSettings,
+            onDismiss = { showAgentHubSheet = false },
+            agentProfiles = uiState.agentProfiles,
+            onOpenProfilesSheet = { kind ->
+                initialEditAgentKind = kind
+                showAgentProfilesSheet = true
+            }
+        )
+    }
+
+    if (showAgentProfilesSheet) {
+        CodingAgentProfilesSheet(
+            agentProfiles = uiState.agentProfiles,
+            threads = uiState.threads,
+            initialEditKind = initialEditAgentKind,
+            onSaveProfile = onSaveAgentProfile,
+            onResetProfile = onResetAgentProfile,
+            onApplyProfileToBots = onApplyAgentProfileToBots,
+            onImportAvatarPhoto = onImportAgentAvatarPhoto,
+            onDismiss = {
+                showAgentProfilesSheet = false
+                initialEditAgentKind = null
+            }
+        )
+    }
+
+    if (showQuickCommandSheet && activeThread != null) {
+        QuickCommandSheet(
+            botTitle = activeThread.title,
+            isRunning = uiState.computerState.isRunningCommand,
+            lastResult = uiState.computerState.terminalHistory.lastOrNull(),
+            onRunCommand = { cmd, postToChat ->
+                onRunCommandAndPostToChat(cmd, postToChat)
+            },
+            onOpenFullTerminal = {
+                desktopInitialApp = DesktopApp.TERMINAL
+                desktopPlayIntro = false
+                showDesktopScreen = true
+            },
+            onDismiss = { showQuickCommandSheet = false }
+        )
+    }
+
+    if (showQuickReviewSheet && activeThread != null) {
+        QuickCodeReviewSheet(
+            botTitle = activeThread.title,
+            onInspectSnippet = { lang, code ->
+                quickInspectedSnippet = CodeSnippetPayload(languageTag = lang, code = code)
+            },
+            onAskBotReview = { prompt ->
+                ensureNotificationPermissionIfNeeded()
+                onSendMessage(prompt)
+            },
+            onDismiss = { showQuickReviewSheet = false }
+        )
+    }
+
+    quickInspectedSnippet?.let { snippet ->
+        CodeSnippetInspectorSheet(
+            snippet = snippet,
+            onDismiss = { quickInspectedSnippet = null },
+            onSaveToWorkspace = onSaveWorkspaceFile,
+            onRunInConsole = { lang, code ->
+                desktopScriptLanguage = lang
+                desktopScriptSource = code
+                desktopScriptTrigger++
+                desktopInitialApp = DesktopApp.SCRIPT_CONSOLE
+                desktopPlayIntro = false
+                showDesktopScreen = true
+            },
+            onAskBotReverseEngineer = { prompt ->
+                ensureNotificationPermissionIfNeeded()
+                onSendMessage(prompt)
+            }
         )
     }
 }

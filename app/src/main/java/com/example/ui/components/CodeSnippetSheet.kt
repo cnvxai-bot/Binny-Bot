@@ -347,6 +347,26 @@ fun CodeSnippetInspectorSheet(
                     }
                 }
 
+                if (onAskBotReverseEngineer != null) {
+                    SnippetActionPill(
+                        icon = Icons.Outlined.AutoAwesome,
+                        label = "Review",
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            haptics.tap()
+                            val prompt = buildString {
+                                appendLine("Review this ${report.languageLabel} snippet for bugs, edge cases, security issues, and refactoring improvements:")
+                                appendLine("```${snippet.languageTag.orEmpty()}")
+                                appendLine(snippet.code)
+                                append("```")
+                            }
+                            onDismiss()
+                            onAskBotReverseEngineer(prompt)
+                        },
+                        modifier = Modifier.testTag("snippet_review_bot_button")
+                    )
+                }
+
                 if (onRunInConsole != null &&
                     (detectedLang == CodeLanguage.PYTHON || detectedLang == CodeLanguage.SHELL)
                 ) {

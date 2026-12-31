@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import android.content.Intent
 import androidx.compose.ui.Alignment
@@ -35,6 +36,7 @@ import com.example.ui.components.LocalReducedMotion
 import com.example.ui.screens.CreateSpecialistBotDialog
 import com.example.ui.screens.CrewOverviewScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StartupSplashOverlay
 import com.example.ui.screens.WorkspaceScreen
 import com.example.ui.viewmodel.WorkspaceViewModel
 
@@ -55,6 +57,7 @@ fun BinnyLabApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var showCrewCreateDialog by remember { mutableStateOf(false) }
+    var showStartupSplash by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(initialThreadId) {
         if (!initialThreadId.isNullOrBlank()) {
@@ -178,7 +181,20 @@ fun BinnyLabApp(
                         onRefreshRemoteScreen = viewModel::refreshRemoteScreenNow,
                         onSendRemotePointer = viewModel::sendRemotePointerEvent,
                         onSendRemoteKeyOrText = viewModel::sendRemoteKeyOrText,
-                        onRunRemoteShell = viewModel::runRemoteShellCommand
+                        onRunRemoteShell = viewModel::runRemoteShellCommand,
+                        onRunCommandAndPostToChat = { cmd, postToChat ->
+                            viewModel.runCommandAndPostToChat(cmd, postToChat)
+                        },
+                        onSwitchBotAgentKind = viewModel::switchBotAgentKind,
+                        onQuickConnectCodingAgent = viewModel::quickConnectCodingAgent,
+                        onSetRealLinuxShellMode = viewModel::setRealLinuxShellMode,
+                        onStopTerminalCommand = viewModel::stopTerminalCommand,
+                        onSaveAgentProfile = viewModel::saveAgentProfile,
+                        onResetAgentProfile = viewModel::resetAgentProfile,
+                        onApplyAgentProfileToBots = viewModel::applyAgentProfileToMatchingBots,
+                        onImportAgentAvatarPhoto = viewModel::importAgentAvatarPhoto,
+                        onImportBotAvatarPhoto = viewModel::importBotAvatarPhoto,
+                        onRemoveBotAvatarPhoto = viewModel::removeBotAvatarPhoto
                     )
                 }
 
@@ -273,7 +289,12 @@ fun BinnyLabApp(
                         onClearThread = viewModel::clearActiveThreadMessages,
                         onExportWorkspace = viewModel::exportWorkspaceJson,
                         onImportWorkspace = viewModel::importWorkspaceJson,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        agentProfiles = uiState.agentProfiles,
+                        onSaveAgentProfile = viewModel::saveAgentProfile,
+                        onResetAgentProfile = viewModel::resetAgentProfile,
+                        onApplyAgentProfileToBots = viewModel::applyAgentProfileToMatchingBots,
+                        onImportAgentAvatarPhoto = viewModel::importAgentAvatarPhoto
                     )
                 }
             }
@@ -285,6 +306,13 @@ fun BinnyLabApp(
                     .navigationBarsPadding()
                     .padding(bottom = 76.dp, start = 16.dp, end = 16.dp)
             )
+
+            if (showStartupSplash) {
+                StartupSplashOverlay(
+                    threads = uiState.threads,
+                    onFinished = { showStartupSplash = false }
+                )
+            }
         }
     }
 

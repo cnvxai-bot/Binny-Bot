@@ -110,38 +110,45 @@ object PlushAvatarCache {
         }
     }
 
-    /** Exposed for deterministic unit/Robolectric tests without leaking Compose runtime assumptions. */
-    internal fun renderPlushBodyBitmap(
-        shape: BotAvatarShape,
-        accentHex: Long,
-        bitmapSize: Int
-    ): ImageBitmap {
-        val size = bitmapSize.coerceAtLeast(48)
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = AndroidCanvas(bitmap)
+    private data class ContourSampleKey(
+        val shape: BotAvatarShape,
+        val bucketPx: Int
+    )
+
+    private class CachedShapeContour(
+        val corePath: AndroidPath,
+        val bounds: RectF,
+        val radius: Float,
+        val fringeCount: Int,
+        val fringePts: FloatArray, // [px, py, nx, ny, ...]
+        val tuftCount: Int,
+        val tuftPts: FloatArray    // [px, py, nx, ny, ...]
+    )
+
+    private val contourCache = object : LruCache<ContourSampleKey, CachedShapeContour>(32) {}
+
+    private const val TRIG_LUT_SIZE = 256
+    private const val TRIG_LUT_MASK = TRIG_LUT_SIZE - 1
+    private val COS_LUT = FloatArray(TRIG_LUT_SIZE) { i ->
+        cos((i.toDouble() / TRIG_LUT_SIZE) * 2.0 * PI).toFloat()
+    }
+    private val SIN_LUT = FloatArray(TRIG_LUT_SIZE) { i ->
+        sin((i.toDouble() / TRIG_LUT_SIZE) * 2.0 * PI).toFloat()
+    }
+
+    private fun getOrCreateContour(shape: BotAvatarShape, size: Int): CachedShapeContour {
+        val key = ContourSampleKey(shape, size)
+        contourCache.get(key)?.let { return it }
 
         val coreSize = size / PLUSH_PADDING_RATIO
         val offset = (size - coreSize) / 2f
         val cx = size / 2f
         val cy = size / 2f
 
-        val effectiveShape = if (shape == BotAvatarShape.GROUP_CLUSTER) {
-            BotAvatarShape.CIRCLE
-        } else {
-            shape
-        }
-        val coreComposePath = buildAvatarPath(shape = effectiveShape, width = coreSize, height = coreSize)
+        val coreComposePath = buildAvatarPath(shape = shape, width = coreSize, height = coreSize)
         val coreAndroidPath = AndroidPath(coreComposePath.asAndroidPath()).apply {
             offset(offset, offset)
         }
-
-        val baseColor = Color(accentHex)
-        val brightTint = blendArgb(baseColor, Color.White, 0.36f)
-        val midTint = blendArgb(baseColor, Color.White, 0.12f)
-        val baseArgb = baseColor.toArgb()
-        val deepShadow = blendArgb(baseColor, Color(0xFF140D0B), 0.52f)
-        val undercoatArgb = blendArgb(baseColor, Color(0xFF0E0908), 0.62f)
-        val softEdgeGlow = blendArgb(baseColor, Color.White, 0.46f)
 
         val bounds = RectF()
         coreAndroidPath.computeBounds(bounds, true)
@@ -156,59 +163,165 @@ object PlushAvatarCache {
         val rawRadius = maxOf(bounds.width(), bounds.height()) * 0.55f
         val radius = rawRadius.takeIf { it.isFinite() && it > 0f } ?: (coreSize * 0.44f).coerceAtLeast(1f)
 
-        val seed = shape.ordinal * 4999 + (accentHex xor (accentHex ushr 32)).toInt()
-        val rng = Random(seed)
-
-        // 1. Soft feathered under-aura fur fringe so silhouette reads organic & fluffy
-        val fringePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
         val pathMeasure = PathMeasure(coreAndroidPath, true)
         val pathLen = pathMeasure.length
         val pos = FloatArray(2)
         val tan = FloatArray(2)
 
-        // Soft outer down halo
-        val fringeSamples = (size * 0.95f).toInt().coerceIn(90, 260)
-        if (pathLen > 0f) {
-            for (i in 0 until fringeSamples) {
-                val dist = pathLen * (i.toFloat() / fringeSamples)
-                pathMeasure.getPosTan(dist, pos, tan)
-                // Outward normal: assuming clockwise-ish contour, also verify against centroid
-                var nx = tan[1]
-                var ny = -tan[0]
-                val toCenterX = pos[0] - cx
-                val toCenterY = pos[1] - cy
-                if (nx * toCenterX + ny * toCenterY < 0f) {
-                    nx = -nx
-                    ny = -ny
-                }
-                val nLen = hypot(nx, ny).coerceAtLeast(1e-4f)
-                nx /= nLen
-                ny /= nLen
+        val fringeSamples = if (pathLen > 0f) (size * 0.95f).toInt().coerceIn(90, 260) else 0
+        val fringePts = FloatArray(fringeSamples * 4)
+        for (i in 0 until fringeSamples) {
+            val dist = pathLen * (i.toFloat() / fringeSamples)
+            pathMeasure.getPosTan(dist, pos, tan)
+            var nx = tan[1]
+            var ny = -tan[0]
+            if (nx * (pos[0] - cx) + ny * (pos[1] - cy) < 0f) {
+                nx = -nx
+                ny = -ny
+            }
+            val nLen = hypot(nx, ny).coerceAtLeast(1e-4f)
+            val base = i * 4
+            fringePts[base] = pos[0]
+            fringePts[base + 1] = pos[1]
+            fringePts[base + 2] = nx / nLen
+            fringePts[base + 3] = ny / nLen
+        }
 
-                val baseAngle = atan2(ny, nx)
-                val jitter = (rng.nextFloat() - 0.5f) * 0.72f
-                val angle = baseAngle + jitter
+        val edgeTufts = if (pathLen > 0f) (size * 1.15f).toInt().coerceIn(100, 340) else 0
+        val tuftPts = FloatArray(edgeTufts * 4)
+        val step = if (edgeTufts > 0) pathLen / edgeTufts else 0f
+        for (i in 0 until edgeTufts) {
+            val dist = step * i
+            pathMeasure.getPosTan(((dist % pathLen) + pathLen) % pathLen, pos, tan)
+            var nx = tan[1]
+            var ny = -tan[0]
+            if (nx * (pos[0] - cx) + ny * (pos[1] - cy) < 0f) {
+                nx = -nx
+                ny = -ny
+            }
+            val nLen = hypot(nx, ny).coerceAtLeast(1e-4f)
+            val base = i * 4
+            tuftPts[base] = pos[0]
+            tuftPts[base + 1] = pos[1]
+            tuftPts[base + 2] = nx / nLen
+            tuftPts[base + 3] = ny / nLen
+        }
 
-                // Upper-left lighting factor (light comes from top-left ~ -125 deg)
-                val lit = ((cos(angle + 2.15f) + 1f) * 0.5f).coerceIn(0f, 1f)
+        return CachedShapeContour(
+            corePath = coreAndroidPath,
+            bounds = bounds,
+            radius = radius,
+            fringeCount = fringeSamples,
+            fringePts = fringePts,
+            tuftCount = edgeTufts,
+            tuftPts = tuftPts
+        ).also { contourCache.put(key, it) }
+    }
+
+    /** Exposed for deterministic unit/Robolectric tests without leaking Compose runtime assumptions. */
+    internal fun renderPlushBodyBitmap(
+        shape: BotAvatarShape,
+        accentHex: Long,
+        bitmapSize: Int
+    ): ImageBitmap {
+        val size = bitmapSize.coerceAtLeast(48)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(bitmap)
+
+        val coreSize = size / PLUSH_PADDING_RATIO
+        val cx = size / 2f
+        val cy = size / 2f
+
+        val effectiveShape = if (shape == BotAvatarShape.GROUP_CLUSTER) {
+            BotAvatarShape.CIRCLE
+        } else {
+            shape
+        }
+
+        // Reuse cached contour samples (PathMeasure runs at most once per shape + bucket size)
+        val contour = getOrCreateContour(effectiveShape, size)
+        val coreAndroidPath = contour.corePath
+        val bounds = contour.bounds
+        val radius = contour.radius
+
+        val baseColor = Color(accentHex)
+        val brightTint = blendArgb(baseColor, Color.White, 0.36f)
+        val midTint = blendArgb(baseColor, Color.White, 0.12f)
+        val baseArgb = baseColor.toArgb()
+        val deepShadow = blendArgb(baseColor, Color(0xFF140D0B), 0.52f)
+        val undercoatArgb = blendArgb(baseColor, Color(0xFF0E0908), 0.62f)
+        val softEdgeGlow = blendArgb(baseColor, Color.White, 0.46f)
+
+        val seed = effectiveShape.ordinal * 4999 + (accentHex xor (accentHex ushr 32)).toInt()
+        val rng = Random(seed)
+
+        // Upper-left light direction unit vector (-125 deg)
+        val lightDirX = -0.547f
+        val lightDirY = -0.837f
+
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        // 1. Batched soft feathered under-aura fur fringe (3 drawLines calls instead of ~260 drawLine JNI calls)
+        val fringeCount = contour.fringeCount
+        val fringePts = contour.fringePts
+        if (fringeCount > 0) {
+            val litBuf = FloatArray(fringeCount * 4)
+            val midBuf = FloatArray(fringeCount * 4)
+            val shdBuf = FloatArray(fringeCount * 4)
+            var litN = 0
+            var midN = 0
+            var shdN = 0
+
+            for (i in 0 until fringeCount) {
+                val base = i * 4
+                val px = fringePts[base]
+                val py = fringePts[base + 1]
+                val nx = fringePts[base + 2]
+                val ny = fringePts[base + 3]
+
+                val lutIdx = ((rng.nextInt(32) - 16) and TRIG_LUT_MASK)
+                val cj = COS_LUT[lutIdx]
+                val sj = SIN_LUT[lutIdx]
+                val dx = nx * cj - ny * sj
+                val dy = nx * sj + ny * cj
+
+                val lit = ((dx * lightDirX + dy * lightDirY) + 1f) * 0.5f
                 val hairLen = coreSize * (0.042f + rng.nextFloat() * 0.068f)
                 val startInset = coreSize * (0.015f + rng.nextFloat() * 0.03f)
 
-                val sx = pos[0] - cos(angle) * startInset
-                val sy = pos[1] - sin(angle) * startInset
-                val ex = pos[0] + cos(angle) * hairLen
-                val ey = pos[1] + sin(angle) * hairLen
+                val sx = px - dx * startInset
+                val sy = py - dy * startInset
+                val ex = px + dx * hairLen
+                val ey = py + dy * hairLen
 
-                fringePaint.color = when {
-                    lit > 0.68f -> withAlpha(softEdgeGlow, (72 + rng.nextInt(70)))
-                    lit < 0.28f -> withAlpha(deepShadow, (95 + rng.nextInt(80)))
-                    else -> withAlpha(baseArgb, (95 + rng.nextInt(85)))
+                when {
+                    lit > 0.68f -> {
+                        litBuf[litN++] = sx; litBuf[litN++] = sy; litBuf[litN++] = ex; litBuf[litN++] = ey
+                    }
+                    lit < 0.28f -> {
+                        shdBuf[shdN++] = sx; shdBuf[shdN++] = sy; shdBuf[shdN++] = ex; shdBuf[shdN++] = ey
+                    }
+                    else -> {
+                        midBuf[midN++] = sx; midBuf[midN++] = sy; midBuf[midN++] = ex; midBuf[midN++] = ey
+                    }
                 }
-                fringePaint.strokeWidth = (size * (0.0055f + rng.nextFloat() * 0.0065f)).coerceAtLeast(0.8f)
-                canvas.drawLine(sx, sy, ex, ey, fringePaint)
+            }
+
+            linePaint.strokeWidth = (size * 0.0086f).coerceAtLeast(0.85f)
+            if (shdN > 0) {
+                linePaint.color = withAlpha(deepShadow, 132)
+                canvas.drawLines(shdBuf, 0, shdN, linePaint)
+            }
+            if (midN > 0) {
+                linePaint.color = withAlpha(baseArgb, 136)
+                canvas.drawLines(midBuf, 0, midN, linePaint)
+            }
+            if (litN > 0) {
+                linePaint.color = withAlpha(softEdgeGlow, 108)
+                canvas.drawLines(litBuf, 0, litN, linePaint)
             }
         }
 
@@ -229,45 +342,92 @@ object PlushAvatarCache {
         }
         canvas.drawPath(coreAndroidPath, bodyPaint)
 
-        // 3. Multi-layered interior fur wisps clipped inside core + slight soft rim
+        // 3. Batched interior fur wisps clipped inside core (4 drawLines calls instead of ~540 drawLine JNI calls)
         canvas.save()
         canvas.clipPath(coreAndroidPath)
 
         val wispCount = (size * 1.9f).toInt().coerceIn(140, 540)
-        val wispPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
+        val bLeft = bounds.left
+        val bTop = bounds.top
+        val bWidth = bounds.width()
+        val bHeight = bounds.height()
+        val invCoreHalf = 2f / coreSize
+        val invRadius = 1f / radius
+        val flowOffsetX = -coreSize * 0.04f
+        val flowOffsetY = coreSize * 0.06f
+
+        val uBuf = FloatArray(wispCount * 4)
+        val hBuf = FloatArray(wispCount * 4)
+        val dBuf = FloatArray(wispCount * 4)
+        val mBuf = FloatArray(wispCount * 4)
+        var uN = 0
+        var hN = 0
+        var dN = 0
+        var mN = 0
 
         for (i in 0 until wispCount) {
-            val px = bounds.left + rng.nextFloat() * bounds.width()
-            val py = bounds.top + rng.nextFloat() * bounds.height()
+            val px = bLeft + rng.nextFloat() * bWidth
+            val py = bTop + rng.nextFloat() * bHeight
             val dx = px - cx
             val dy = py - cy
-            val radialDist = hypot(dx, dy).coerceAtLeast(1f)
-            val normDist = (radialDist / (coreSize * 0.5f)).coerceIn(0f, 1.2f)
+            val fx = dx + flowOffsetX
+            val fy = dy + flowOffsetY
+            val fLen = hypot(fx, fy).coerceAtLeast(1f)
+            val invFLen = 1f / fLen
+            val bx = fx * invFLen
+            val by = fy * invFLen
 
-            // Fur flows organically outward from face/top-center with micro-swirl
-            val baseFlowAngle = atan2(dy + coreSize * 0.06f, dx - coreSize * 0.04f)
-            val hairAngle = baseFlowAngle + (rng.nextFloat() - 0.5f) * 0.85f
-            val hairLen = coreSize * (0.045f + rng.nextFloat() * 0.065f)
+            val lutIdx = ((rng.nextInt(36) - 18) and TRIG_LUT_MASK)
+            val cj = COS_LUT[lutIdx]
+            val sj = SIN_LUT[lutIdx]
+            val rx = bx * cj - by * sj
+            val ry = bx * sj + by * cj
 
-            // Shading based on distance from top-left highlight spot
-            val lightDist = hypot(px - lightCx, py - lightCy) / radius
+            val halfLen = coreSize * (0.0225f + rng.nextFloat() * 0.0325f)
+            val hx = rx * halfLen
+            val hy = ry * halfLen
+            val sx = px - hx
+            val sy = py - hy
+            val ex = px + hx
+            val ey = py + hy
+
+            val rDistSq = dx * dx + dy * dy
+            val lDistSq = (px - lightCx) * (px - lightCx) + (py - lightCy) * (py - lightCy)
             val isUndercoat = rng.nextFloat() < 0.36f
-            val isHighlight = !isUndercoat && lightDist < 0.72f && rng.nextFloat() < 0.58f
+            val isHighlight = !isUndercoat && lDistSq * invRadius * invRadius < 0.52f && rng.nextFloat() < 0.58f
 
-            wispPaint.color = when {
-                isUndercoat -> withAlpha(undercoatArgb, 60 + rng.nextInt(70))
-                isHighlight -> withAlpha(brightTint, 85 + rng.nextInt(95))
-                normDist > 0.75f -> withAlpha(deepShadow, 75 + rng.nextInt(80))
-                else -> withAlpha(midTint, 70 + rng.nextInt(75))
+            when {
+                isUndercoat -> {
+                    uBuf[uN++] = sx; uBuf[uN++] = sy; uBuf[uN++] = ex; uBuf[uN++] = ey
+                }
+                isHighlight -> {
+                    hBuf[hN++] = sx; hBuf[hN++] = sy; hBuf[hN++] = ex; hBuf[hN++] = ey
+                }
+                rDistSq * invCoreHalf * invCoreHalf > 0.56f -> {
+                    dBuf[dN++] = sx; dBuf[dN++] = sy; dBuf[dN++] = ex; dBuf[dN++] = ey
+                }
+                else -> {
+                    mBuf[mN++] = sx; mBuf[mN++] = sy; mBuf[mN++] = ex; mBuf[mN++] = ey
+                }
             }
-            wispPaint.strokeWidth = (size * (0.0045f + rng.nextFloat() * 0.0055f)).coerceAtLeast(0.75f)
+        }
 
-            val hx = cos(hairAngle) * hairLen * 0.5f
-            val hy = sin(hairAngle) * hairLen * 0.5f
-            canvas.drawLine(px - hx, py - hy, px + hx, py + hy, wispPaint)
+        linePaint.strokeWidth = (size * 0.0072f).coerceAtLeast(0.8f)
+        if (uN > 0) {
+            linePaint.color = withAlpha(undercoatArgb, 96)
+            canvas.drawLines(uBuf, 0, uN, linePaint)
+        }
+        if (dN > 0) {
+            linePaint.color = withAlpha(deepShadow, 114)
+            canvas.drawLines(dBuf, 0, dN, linePaint)
+        }
+        if (mN > 0) {
+            linePaint.color = withAlpha(midTint, 108)
+            canvas.drawLines(mBuf, 0, mN, linePaint)
+        }
+        if (hN > 0) {
+            linePaint.color = withAlpha(brightTint, 130)
+            canvas.drawLines(hBuf, 0, hN, linePaint)
         }
 
         // Soft velvet specular sheen near top-left crown
@@ -290,41 +450,64 @@ object PlushAvatarCache {
         canvas.drawCircle(cx - coreSize * 0.16f, cy - coreSize * 0.22f, sheenRadius, sheenPaint)
         canvas.restore()
 
-        // 4. Crisp wispy topcoat edge hairs over the boundary for plush pom-pom softness
-        if (pathLen > 0f) {
-            val edgeTufts = (size * 1.15f).toInt().coerceIn(100, 340)
-            for (i in 0 until edgeTufts) {
-                val dist = pathLen * (i.toFloat() / edgeTufts) + (rng.nextFloat() - 0.5f) * (pathLen / edgeTufts)
-                pathMeasure.getPosTan(((dist % pathLen) + pathLen) % pathLen, pos, tan)
-                var nx = tan[1]
-                var ny = -tan[0]
-                if (nx * (pos[0] - cx) + ny * (pos[1] - cy) < 0f) {
-                    nx = -nx
-                    ny = -ny
-                }
-                val nLen = hypot(nx, ny).coerceAtLeast(1e-4f)
-                nx /= nLen
-                ny /= nLen
+        // 4. Batched wispy topcoat edge hairs (3 drawLines calls instead of ~340 drawLine JNI calls)
+        val tuftCount = contour.tuftCount
+        val tuftPts = contour.tuftPts
+        if (tuftCount > 0) {
+            val tLitBuf = FloatArray(tuftCount * 4)
+            val tMidBuf = FloatArray(tuftCount * 4)
+            val tShdBuf = FloatArray(tuftCount * 4)
+            var tLitN = 0
+            var tMidN = 0
+            var tShdN = 0
 
-                val baseAngle = atan2(ny, nx)
-                val angle = baseAngle + (rng.nextFloat() - 0.5f) * 0.58f
-                val lit = ((cos(angle + 2.15f) + 1f) * 0.5f).coerceIn(0f, 1f)
+            for (i in 0 until tuftCount) {
+                val base = i * 4
+                val px = tuftPts[base]
+                val py = tuftPts[base + 1]
+                val nx = tuftPts[base + 2]
+                val ny = tuftPts[base + 3]
 
+                val lutIdx = ((rng.nextInt(26) - 13) and TRIG_LUT_MASK)
+                val cj = COS_LUT[lutIdx]
+                val sj = SIN_LUT[lutIdx]
+                val dx = nx * cj - ny * sj
+                val dy = nx * sj + ny * cj
+
+                val lit = ((dx * lightDirX + dy * lightDirY) + 1f) * 0.5f
                 val inward = coreSize * (0.025f + rng.nextFloat() * 0.035f)
                 val outward = coreSize * (0.028f + rng.nextFloat() * 0.056f)
 
-                val sx = pos[0] - cos(angle) * inward
-                val sy = pos[1] - sin(angle) * inward
-                val ex = pos[0] + cos(angle) * outward
-                val ey = pos[1] + sin(angle) * outward
+                val sx = px - dx * inward
+                val sy = py - dy * inward
+                val ex = px + dx * outward
+                val ey = py + dy * outward
 
-                fringePaint.color = when {
-                    lit > 0.65f -> withAlpha(softEdgeGlow, 95 + rng.nextInt(90))
-                    lit > 0.35f -> withAlpha(midTint, 90 + rng.nextInt(95))
-                    else -> withAlpha(deepShadow, 85 + rng.nextInt(90))
+                when {
+                    lit > 0.65f -> {
+                        tLitBuf[tLitN++] = sx; tLitBuf[tLitN++] = sy; tLitBuf[tLitN++] = ex; tLitBuf[tLitN++] = ey
+                    }
+                    lit > 0.35f -> {
+                        tMidBuf[tMidN++] = sx; tMidBuf[tMidN++] = sy; tMidBuf[tMidN++] = ex; tMidBuf[tMidN++] = ey
+                    }
+                    else -> {
+                        tShdBuf[tShdN++] = sx; tShdBuf[tShdN++] = sy; tShdBuf[tShdN++] = ex; tShdBuf[tShdN++] = ey
+                    }
                 }
-                fringePaint.strokeWidth = (size * (0.0042f + rng.nextFloat() * 0.0048f)).coerceAtLeast(0.7f)
-                canvas.drawLine(sx, sy, ex, ey, fringePaint)
+            }
+
+            linePaint.strokeWidth = (size * 0.0066f).coerceAtLeast(0.75f)
+            if (tShdN > 0) {
+                linePaint.color = withAlpha(deepShadow, 128)
+                canvas.drawLines(tShdBuf, 0, tShdN, linePaint)
+            }
+            if (tMidN > 0) {
+                linePaint.color = withAlpha(midTint, 136)
+                canvas.drawLines(tMidBuf, 0, tMidN, linePaint)
+            }
+            if (tLitN > 0) {
+                linePaint.color = withAlpha(softEdgeGlow, 142)
+                canvas.drawLines(tLitBuf, 0, tLitN, linePaint)
             }
         }
 

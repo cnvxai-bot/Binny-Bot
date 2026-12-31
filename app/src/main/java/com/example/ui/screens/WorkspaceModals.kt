@@ -13,8 +13,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -113,6 +115,9 @@ fun AttachContextSheet(
     onPickImage: () -> Unit,
     onInsertSnippet: (String) -> Unit,
     onRunTriage: () -> Unit,
+    onOpenAgentHub: () -> Unit = {},
+    onOpenQuickCommand: () -> Unit = {},
+    onOpenQuickReview: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -130,6 +135,39 @@ fun AttachContextSheet(
             Text(
                 text = "Attach Context & Tools",
                 style = MaterialTheme.typography.headlineMedium
+            )
+
+            SheetOptionRow(
+                icon = Icons.Outlined.Hub,
+                title = "Connect Coding Agent",
+                subtitle = "OpenCode, Claude Code, Grok Build, Codex, Aider & Local LLM",
+                testTag = "attach_connect_agent_option",
+                onClick = {
+                    onDismiss()
+                    onOpenAgentHub()
+                }
+            )
+
+            SheetOptionRow(
+                icon = Icons.Outlined.Terminal,
+                title = "Run Shell Command",
+                subtitle = "Execute a sandboxed command & post output to chat",
+                testTag = "attach_run_command_option",
+                onClick = {
+                    onDismiss()
+                    onOpenQuickCommand()
+                }
+            )
+
+            SheetOptionRow(
+                icon = Icons.Outlined.Code,
+                title = "Review Code Snippet",
+                subtitle = "Paste code to inspect syntax/diff or ask agent for review",
+                testTag = "attach_review_code_option",
+                onClick = {
+                    onDismiss()
+                    onOpenQuickReview()
+                }
             )
 
             SheetOptionRow(

@@ -150,4 +150,5 @@
     <string name="ask_review_dialog_title">Ask Bot to Review / Help</string>
     <string name="remote_connect">Connect</string>
     <string name="remote_disconnect">Disconnect</string>
+    <string name="cd_startup_splash">%1$s startup screen, tap to continue</string>
 </resources>
