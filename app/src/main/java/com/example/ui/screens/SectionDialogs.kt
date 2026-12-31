@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,7 +68,7 @@ fun MoveBotSectionDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         icon = {
             Icon(
-                imageVector = Icons.Outlined.DriveFileMove,
+                imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary
             )

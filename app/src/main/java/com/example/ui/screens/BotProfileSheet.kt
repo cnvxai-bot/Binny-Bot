@@ -27,7 +27,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
@@ -431,7 +431,7 @@ fun BotProfileSheet(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
                             ProfileRowItem(
-                                icon = Icons.Outlined.DriveFileMove,
+                                icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                                 label = stringResource(R.string.profile_section),
                                 trailingValue = resolvedSection,
                                 onClick = { showMoveSectionDialog = true },

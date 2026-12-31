@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -401,7 +401,7 @@ fun CrewOverviewScreen(
                                     modifier = Modifier.testTag("crew_move_button_${thread.id}")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.DriveFileMove,
+                                        imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp).padding(end = 4.dp)
                                     )

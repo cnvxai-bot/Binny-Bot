@@ -1675,13 +1675,14 @@ class WorkspaceRepository(
         modelTier: GeminiModelTier,
         activeOpenAiEndpoint: EndpointConfig?
     ): StructuredTriageResult {
-        val usingOpenAi = activeOpenAiEndpoint != null &&
-            activeOpenAiEndpoint.type == EndpointType.OPENAI_COMPATIBLE
+        val endpoint = activeOpenAiEndpoint
+        val usingOpenAi = endpoint != null &&
+            endpoint.type == EndpointType.OPENAI_COMPATIBLE
 
-        val result = if (usingOpenAi) {
-            val apiKey = credentialStore.getApiKey(activeOpenAiEndpoint!!.id)
+        val result = if (usingOpenAi && endpoint != null) {
+            val apiKey = credentialStore.getApiKey(endpoint.id)
             openAiService.generateStructuredTriage(
-                endpoint = activeOpenAiEndpoint,
+                endpoint = endpoint,
                 apiKey = apiKey,
                 threadTitle = thread.title,
                 targetSnippet = snippetContext
@@ -1710,8 +1711,8 @@ class WorkspaceRepository(
             }
         }.trim()
 
-        val cardTitle = if (usingOpenAi) {
-            "Review (${activeOpenAiEndpoint!!.modelName})"
+        val cardTitle = if (usingOpenAi && endpoint != null) {
+            "Review (${endpoint.modelName})"
         } else {
             "Gemini Review"
         }

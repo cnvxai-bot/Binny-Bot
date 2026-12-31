@@ -397,6 +397,7 @@ class OpenAiCompatibleService(
                         }
                     }
                 }
+                null -> ""
                 else -> ""
             }
             return if (!reasoning.isNullOrBlank()) {
@@ -424,6 +425,7 @@ class OpenAiCompatibleService(
                 when (err) {
                     is JSONObject -> err.optString("message").takeIf { it.isNotBlank() }
                     is String -> err.takeIf { it.isNotBlank() }
+                    null -> null
                     else -> root.optString("message").takeIf { it.isNotBlank() }
                 }
             }.getOrNull()
