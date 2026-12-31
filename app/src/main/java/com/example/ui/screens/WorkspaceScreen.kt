@@ -220,6 +220,7 @@ fun WorkspaceScreen(
                             desktopPlayIntro = false
                             showDesktopScreen = true
                         },
+                        onSaveSnippetToWorkspace = onSaveWorkspaceFile,
                         customSlashTemplates = uiState.customSlashTemplates,
                         botSkills = uiState.activeMemories.filter { it.category.equals("skill", ignoreCase = true) },
                         onSaveCustomTemplate = onSaveCustomTemplate,
@@ -350,6 +351,7 @@ fun WorkspaceScreen(
                         desktopPlayIntro = false
                         showDesktopScreen = true
                     },
+                    onSaveSnippetToWorkspace = onSaveWorkspaceFile,
                     customSlashTemplates = uiState.customSlashTemplates,
                     botSkills = uiState.activeMemories.filter { it.category.equals("skill", ignoreCase = true) },
                     onSaveCustomTemplate = onSaveCustomTemplate,

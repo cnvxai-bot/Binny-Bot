@@ -67,6 +67,35 @@ interface WorkspaceDao {
     @Query("DELETE FROM chat_messages WHERE threadId = :threadId")
     suspend fun clearThreadMessages(threadId: String)
 
+    @Query(
+        """
+        DELETE FROM chat_messages
+        WHERE senderType IN ('BOT', 'STATUS_CARD')
+          AND (
+            content LIKE 'Grok Bot ready via Gemini%'
+            OR content LIKE '%binary signature, APK manifest, or disassembly snippet%'
+            OR content LIKE 'Assistant ready via Gemini AI. Ask anything, paste code to refactor%'
+            OR content LIKE 'Share your project goal and I%ll coordinate specs, architecture, coding, and testing across the crew.'
+            OR content LIKE 'Bring a screen idea, API contract, or bug%'
+            OR content LIKE 'Gemini AI Crew is active via Firebase AI Logic.%'
+            OR (senderName = 'Workspace Ready' AND senderType = 'STATUS_CARD')
+          )
+        """
+    )
+    suspend fun deleteLegacySeedMessages()
+
+    @Query(
+        """
+        UPDATE bot_threads
+        SET lastPreview = 'No messages yet'
+        WHERE lastPreview != 'No messages yet'
+          AND NOT EXISTS (
+            SELECT 1 FROM chat_messages WHERE chat_messages.threadId = bot_threads.id
+          )
+        """
+    )
+    suspend fun resetStaleEmptyPreviews()
+
     @Query("SELECT * FROM endpoint_configs ORDER BY name ASC")
     fun observeEndpoints(): Flow<List<EndpointConfigEntity>>
 

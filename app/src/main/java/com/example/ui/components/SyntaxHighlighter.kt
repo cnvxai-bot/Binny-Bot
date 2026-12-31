@@ -20,6 +20,7 @@ enum class CodeLanguage(val label: String) {
     SHELL("Shell"),
     PYTHON("Python"),
     C_CPP("C/C++"),
+    SQL("SQL"),
     MARKDOWN("Markdown")
 }
 
@@ -116,9 +117,98 @@ object SyntaxHighlighter {
             "py" -> CodeLanguage.PYTHON
             "c", "h", "cpp", "cc", "hpp", "cxx" -> CodeLanguage.C_CPP
             "md", "markdown" -> CodeLanguage.MARKDOWN
+            "sql", "sqlite" -> CodeLanguage.SQL
             "js", "ts", "mjs" -> CodeLanguage.JAVA
             else -> CodeLanguage.PLAIN
         }
+    }
+
+    /**
+     * Lightweight heuristic language detector for untagged code blocks
+     * (e.g. blocks pasted with ''' ... ''' or ``` ... ``` without a language tag).
+     */
+    fun detectLanguageFromContent(code: String): CodeLanguage {
+        val sample = code.trim()
+        if (sample.isEmpty()) return CodeLanguage.PLAIN
+        val first = sample[0]
+        // JSON object or array
+        if ((first == '{' || first == '[') &&
+            (sample.endsWith("}") || sample.endsWith("]")) &&
+            sample.contains(':') && sample.contains('"')
+        ) {
+            return CodeLanguage.JSON
+        }
+        // XML / HTML / SVG
+        if (first == '<' && (sample.contains("</") || sample.contains("/>") || sample.startsWith("<?xml", ignoreCase = true) || sample.startsWith("<!DOCTYPE", ignoreCase = true))) {
+            return CodeLanguage.XML
+        }
+        // Shell shebang or common shell commands
+        if (sample.startsWith("#!/") && (sample.contains("sh") || sample.contains("bash") || sample.contains("zsh"))) {
+            return CodeLanguage.SHELL
+        }
+        if (sample.startsWith("#!/") && sample.contains("python")) {
+            return CodeLanguage.PYTHON
+        }
+        val lower = sample.take(1200).lowercase(Locale.ROOT)
+        // Kotlin strong markers
+        var ktScore = 0
+        if (sample.contains("fun ") && sample.contains("(")) ktScore += 2
+        if (sample.contains("val ") || sample.contains("var ")) ktScore += 1
+        if (sample.contains("@Composable") || sample.contains("data class ") || sample.contains("sealed ")) ktScore += 2
+        if (sample.contains("println(") || sample.contains("override fun ")) ktScore += 2
+        if (ktScore >= 2) return CodeLanguage.KOTLIN
+
+        // Python strong markers
+        var pyScore = 0
+        if (sample.contains("def ") && sample.contains(":")) pyScore += 2
+        if (sample.contains("elif ") || sample.contains("self.") || sample.contains("print(")) pyScore += 1
+        if (sample.contains("import ") && !sample.contains(";")) pyScore += 1
+        if (sample.contains("from ") && sample.contains(" import ")) pyScore += 2
+        if (sample.contains("if __name__")) pyScore += 3
+        if (pyScore >= 2) return CodeLanguage.PYTHON
+
+        // SQL strong markers
+        var sqlScore = 0
+        if (lower.contains("select ") && lower.contains(" from ")) sqlScore += 3
+        if (lower.contains("insert into ") || lower.contains("update ") && lower.contains(" set ")) sqlScore += 2
+        if (lower.contains("create table ") || lower.contains("alter table ") || lower.contains("drop table ")) sqlScore += 3
+        if (lower.contains(" where ") || lower.contains(" join ") || lower.contains(" group by ")) sqlScore += 1
+        if (sqlScore >= 3) return CodeLanguage.SQL
+
+        // C / C++ strong markers
+        if (sample.contains("#include <") || sample.contains("#include \"") || sample.contains("std::") ||
+            (sample.contains("int main(") && sample.contains(";"))
+        ) {
+            return CodeLanguage.C_CPP
+        }
+
+        // Java / JS / TS strong markers
+        var javaJsScore = 0
+        if (sample.contains("public class ") || sample.contains("System.out.println")) javaJsScore += 3
+        if (sample.contains("function ") && sample.contains("{")) javaJsScore += 2
+        if (sample.contains("const ") || sample.contains("let ") || sample.contains("console.log(")) javaJsScore += 2
+        if (sample.contains("export default ") || sample.contains("=> {")) javaJsScore += 2
+        if (javaJsScore >= 2) return CodeLanguage.JAVA
+
+        // Shell commands
+        var shScore = 0
+        val firstLine = sample.substringBefore('\n').trim()
+        if (firstLine.startsWith("$ ") || firstLine.startsWith("git ") || firstLine.startsWith("curl ") ||
+            firstLine.startsWith("adb ") || firstLine.startsWith("./gradlew ") || firstLine.startsWith("npm ") ||
+            firstLine.startsWith("pip ") || firstLine.startsWith("chmod ") || firstLine.startsWith("export ") ||
+            firstLine.startsWith("sudo ")
+        ) {
+            shScore += 2
+        }
+        if (sample.contains(" && ") || sample.contains(" | grep ") || sample.contains("echo ")) shScore += 1
+        if (shScore >= 2) return CodeLanguage.SHELL
+
+        // Markdown
+        if (sample.startsWith("# ") || sample.startsWith("## ") || sample.contains("\n## ")) {
+            return CodeLanguage.MARKDOWN
+        }
+
+        return CodeLanguage.PLAIN
     }
 
     private val kotlinKeywords = hashSetOf(
@@ -151,6 +241,15 @@ object SyntaxHighlighter {
         "function", "export", "local", "return", "exit", "echo", "printf", "cd", "ls", "grep",
         "sed", "awk", "cat", "chmod", "curl", "python3", "git", "gradle", "true", "false"
     )
+    private val sqlKeywords = hashSetOf(
+        "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
+        "CREATE", "TABLE", "ALTER", "DROP", "INDEX", "VIEW", "JOIN", "INNER", "LEFT",
+        "RIGHT", "OUTER", "FULL", "ON", "AND", "OR", "NOT", "NULL", "IS", "IN", "AS",
+        "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "COUNT", "SUM",
+        "AVG", "MIN", "MAX", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "UNIQUE", "DEFAULT",
+        "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "BETWEEN", "LIKE",
+        "ASC", "DESC", "BEGIN", "COMMIT", "ROLLBACK"
+    )
 
     fun clearCache() {
         synchronized(highlightCache) { highlightCache.clear() }
@@ -181,6 +280,7 @@ object SyntaxHighlighter {
             CodeLanguage.SHELL -> scanShell(code, builder, styles)
             CodeLanguage.JSON -> scanJson(code, builder, styles)
             CodeLanguage.XML -> scanXml(code, builder, styles)
+            CodeLanguage.SQL -> scanSql(code, builder, styles)
             CodeLanguage.MARKDOWN -> scanMarkdown(code, builder, styles)
             CodeLanguage.PLAIN -> Unit
         }
@@ -463,6 +563,49 @@ object SyntaxHighlighter {
                     while (j < len && (code[j] == ' ' || code[j] == '\t')) j++
                     if (j < len && code[j] == '=') {
                         builder.addStyle(styles.type, i, end)
+                    }
+                    i = end
+                }
+                else -> i++
+            }
+        }
+    }
+
+    private fun scanSql(
+        code: String,
+        builder: AnnotatedString.Builder,
+        styles: SyntaxStyleSet
+    ) {
+        val len = code.length
+        var i = 0
+        while (i < len) {
+            val ch = code[i]
+            when {
+                ch == '-' && i + 1 < len && code[i + 1] == '-' -> {
+                    val end = findLineEnd(code, i + 2)
+                    builder.addStyle(styles.comment, i, end)
+                    i = end
+                }
+                ch == '/' && i + 1 < len && code[i + 1] == '*' -> {
+                    val close = code.indexOf("*/", i + 2)
+                    val end = if (close >= 0) close + 2 else len
+                    builder.addStyle(styles.comment, i, end)
+                    i = end
+                }
+                ch == '\'' || ch == '"' -> {
+                    val end = scanQuoted(code, i, ch)
+                    builder.addStyle(styles.string, i, end)
+                    i = end
+                }
+                ch.isDigit() -> {
+                    val end = scanNumberEnd(code, i)
+                    builder.addStyle(styles.number, i, end)
+                    i = end
+                }
+                isIdentStart(ch) -> {
+                    val end = scanIdentEnd(code, i + 1)
+                    if (end - i in 2..12 && code.substring(i, end).uppercase(Locale.ROOT) in sqlKeywords) {
+                        builder.addStyle(styles.keyword, i, end)
                     }
                     i = end
                 }

@@ -103,7 +103,7 @@ object WorkspaceSeedData {
                 "Help with everyday questions, brainstorming, writing, coding, and planning apps. " +
                 "Respond clearly and concisely with code snippets and practical next steps when helpful.",
             timestampLabel = "Today",
-            lastPreview = "Ask a question, share code, or plan an app.",
+            lastPreview = "No messages yet",
             sortOrder = 0
         ),
         BotThreadEntity(
@@ -117,7 +117,7 @@ object WorkspaceSeedData {
             systemInstruction = "You are Chief, a pragmatic technical lead and specialist crew orchestrator. " +
                 "Break complex app-building and coding goals into structured phases across architecture, implementation, UI polish, and testing.",
             timestampLabel = "Saturday",
-            lastPreview = "Tell me what you want to build next.",
+            lastPreview = "No messages yet",
             sortOrder = 1
         ),
         BotThreadEntity(
@@ -131,7 +131,7 @@ object WorkspaceSeedData {
             systemInstruction = "You are Code Architect, a senior software engineer fluent in Kotlin, Jetpack Compose, Python, TypeScript, and SQL. " +
                 "Design clean architectures, write modular production-ready code, and explain trade-offs clearly.",
             timestampLabel = "Sunday",
-            lastPreview = "Share a feature spec or snippet to build.",
+            lastPreview = "No messages yet",
             sortOrder = 2
         ),
         BotThreadEntity(
@@ -187,60 +187,12 @@ object WorkspaceSeedData {
             systemInstruction = "You coordinate the App Builder Crew (Assistant, Chief, Code Architect, and Prompt Builder). " +
                 "When replying, synthesize ideas cleanly and optionally attribute sections like [Chief], [Code Architect], or [Assistant] when multi-perspective planning is helpful.",
             timestampLabel = "10:17",
-            lastPreview = "Ready to brainstorm, code, and build.",
+            lastPreview = "No messages yet",
             sortOrder = 6
         )
     )
 
-    fun initialMessages(): List<ChatMessageEntity> {
-        val now = System.currentTimeMillis()
-        return listOf(
-            ChatMessageEntity(
-                threadId = "assistant",
-                senderType = MessageSenderType.BOT.name,
-                senderName = "Assistant",
-                accentHex = 0xFFFF3B4E,
-                content = "Assistant ready via Gemini AI. Ask anything, paste code to refactor, or outline an app you want to build.",
-                isMonospace = false,
-                hasImageAttachment = false,
-                actionLabel = null,
-                createdAt = now - 60_000L
-            ),
-            ChatMessageEntity(
-                threadId = "chief",
-                senderType = MessageSenderType.BOT.name,
-                senderName = "Chief",
-                accentHex = 0xFFFF7A1A,
-                content = "Share your project goal and I’ll coordinate specs, architecture, coding, and testing across the crew.",
-                isMonospace = false,
-                hasImageAttachment = false,
-                actionLabel = null,
-                createdAt = now - 50_000L
-            ),
-            ChatMessageEntity(
-                threadId = "code-architect",
-                senderType = MessageSenderType.BOT.name,
-                senderName = "Code Architect",
-                accentHex = 0xFF0A84FF,
-                content = "Bring a screen idea, API contract, or bug — we’ll design clean Kotlin, Compose, Python, or web code together.",
-                isMonospace = false,
-                hasImageAttachment = false,
-                actionLabel = null,
-                createdAt = now - 40_000L
-            ),
-            ChatMessageEntity(
-                threadId = "app-studio",
-                senderType = MessageSenderType.STATUS_CARD.name,
-                senderName = "Workspace Ready",
-                accentHex = 0xFFF59E0B,
-                content = "Gemini AI Crew is active via Firebase AI Logic. Optionally configure & validate custom OpenAI-compatible or local API endpoints in Settings.",
-                isMonospace = false,
-                hasImageAttachment = false,
-                actionLabel = "Details",
-                createdAt = now - 10_000L
-            )
-        )
-    }
+    fun initialMessages(): List<ChatMessageEntity> = emptyList()
 
     fun initialEndpoints(): List<EndpointConfigEntity> = listOf(
         EndpointConfigEntity(

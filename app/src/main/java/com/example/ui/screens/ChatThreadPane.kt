@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DesktopWindows
@@ -85,9 +86,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -120,6 +123,8 @@ import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.ReportFormat
 import com.example.domain.model.SlashCommandAction
 import com.example.domain.model.SlashCommandItem
+import com.example.domain.model.CodeSnippetPayload
+import com.example.ui.components.CodeSnippetInspectorSheet
 import com.example.ui.components.MarkdownContentView
 import com.example.ui.viewmodel.AiStreamState
 import com.example.ui.viewmodel.MessageTransformState
@@ -162,6 +167,7 @@ fun ChatThreadPane(
     onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onStopGenerating: () -> Unit = {},
     onRunCodeInConsole: ((String, String) -> Unit)? = null,
+    onSaveSnippetToWorkspace: ((String, String) -> Unit)? = null,
     customSlashTemplates: List<CustomSlashTemplate> = emptyList(),
     botSkills: List<BotMemory> = emptyList(),
     onSaveCustomTemplate: (CustomSlashTemplate) -> Unit = {},
@@ -171,6 +177,7 @@ fun ChatThreadPane(
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     var showTemplateManager by remember { mutableStateOf(false) }
+    var inspectedSnippet by remember { mutableStateOf<CodeSnippetPayload?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotion.current
@@ -213,6 +220,7 @@ fun ChatThreadPane(
     val workspaceColors = LocalWorkspaceColors.current
     var showOverflowMenu by remember { mutableStateOf(false) }
     var headerBounceCount by remember { mutableStateOf(0) }
+    var isComposerFocused by remember { mutableStateOf(false) }
     val isBotThinking = aiState is AiStreamState.Loading || streamingState != null
 
     Column(
@@ -230,7 +238,7 @@ fun ChatThreadPane(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Sidebar Toggle Circle + Inline Tilted Avatar + Title + "Main chat · 1" Pill
+            // Left: Sidebar Toggle Circle + Avatar + Two-Line Identity (Title + Status/Role · Engine)
             IconButton(
                 onClick = {
                     if (isSplitLayout) {
@@ -248,7 +256,7 @@ fun ChatThreadPane(
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(workspaceColors.controlSurface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     SidebarToggleIcon(
@@ -261,21 +269,21 @@ fun ChatThreadPane(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable {
                         headerBounceCount++
                         onOpenBotProfile()
                     }
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
                     .testTag("header_active_thread_pill"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (activeThread != null) {
                     BotAvatar(
                         shape = activeThread.avatarShape,
                         accentHex = activeThread.accentHex,
-                        size = 26.dp,
+                        size = 30.dp,
                         style = activeThread.avatarStyle,
                         tiltInPicker = activeThread.avatarStyle == BotAvatarStyle.FLAT,
                         animated = true,
@@ -283,34 +291,61 @@ fun ChatThreadPane(
                         externalReactionTrigger = headerBounceCount
                     )
                 }
-                Text(
-                    text = activeThread?.title ?: "Workspace",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = workspaceColors.controlSurface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.widthIn(max = 116.dp)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.header_main_chat_badge, 1),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                        text = activeThread?.title ?: "Workspace",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.5.sp
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
+                    val subtitleText = if (isBotThinking) {
+                        "Thinking…"
+                    } else {
+                        listOfNotNull(
+                            activeThread?.roleLabel?.takeIf { it.isNotBlank() },
+                            activeEngineLabel.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                    }
+                    if (subtitleText.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isBotThinking) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color(0xFF3FB950)
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = if (isBotThinking) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -324,7 +359,7 @@ fun ChatThreadPane(
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(workspaceColors.controlSurface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -346,7 +381,7 @@ fun ChatThreadPane(
                             .size(38.dp)
                             .clip(CircleShape)
                             .background(workspaceColors.controlSurface)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -446,7 +481,7 @@ fun ChatThreadPane(
 
         HorizontalDivider(
             thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
         )
 
         // Message Stream Container (Constrained to 768.dp in Focus Mode)
@@ -479,14 +514,28 @@ fun ChatThreadPane(
                 ) {
                     item(key = "timestamp_header", contentType = "timestamp") {
                         Box(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = stringResource(R.string.today_timestamp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                )
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.today_timestamp),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -516,6 +565,9 @@ fun ChatThreadPane(
                             onExplainBotReasoning = onExplainBotReasoning,
                             onForwardBotMessage = onForwardBotMessage,
                             onRunCodeInConsole = onRunCodeInConsole,
+                            onInspectCode = { lang, code ->
+                                inspectedSnippet = CodeSnippetPayload(languageTag = lang, code = code)
+                            },
                             onDetailsClick = onOpenSettings,
                             onOpenSpawnedBot = onOpenSpawnedBot,
                             modifier = itemAnimModifier
@@ -528,7 +580,10 @@ fun ChatThreadPane(
                                 botName = activeThread?.title ?: "Assistant",
                                 text = null,
                                 statusLabel = null,
-                                onRunCodeInConsole = onRunCodeInConsole
+                                onRunCodeInConsole = onRunCodeInConsole,
+                                onInspectCode = { lang, code ->
+                                    inspectedSnippet = CodeSnippetPayload(languageTag = lang, code = code)
+                                }
                             )
                         }
                     } else if (streamingState != null) {
@@ -537,7 +592,10 @@ fun ChatThreadPane(
                                 botName = activeThread?.title ?: "Assistant",
                                 text = streamingText,
                                 statusLabel = streamingState.statusLabel,
-                                onRunCodeInConsole = onRunCodeInConsole
+                                onRunCodeInConsole = onRunCodeInConsole,
+                                onInspectCode = { lang, code ->
+                                    inspectedSnippet = CodeSnippetPayload(languageTag = lang, code = code)
+                                }
                             )
                         }
                     }
@@ -576,7 +634,7 @@ fun ChatThreadPane(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         tonalElevation = 3.dp,
                         shadowElevation = 4.dp,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("jump_to_latest_button")
@@ -765,7 +823,7 @@ fun ChatThreadPane(
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(workspaceColors.composerSurface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -777,10 +835,20 @@ fun ChatThreadPane(
                 }
             }
 
+            val composerBorderColor by animateColorAsState(
+                targetValue = if (isComposerFocused || activeSlashQuery != null) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+                },
+                animationSpec = if (reducedMotion) tween(0) else tween(180),
+                label = "composer_border_color"
+            )
+
             Surface(
                 shape = CircleShape,
                 color = workspaceColors.composerSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.dp, composerBorderColor),
                 modifier = Modifier.weight(1f)
             ) {
                 Row(
@@ -841,6 +909,7 @@ fun ChatThreadPane(
                             maxLines = 4,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onFocusChanged { isComposerFocused = it.isFocused }
                                 .testTag("composer_text_input")
                         )
                     }
@@ -926,6 +995,16 @@ fun ChatThreadPane(
             }
         }
     }
+
+    inspectedSnippet?.let { snippet ->
+        CodeSnippetInspectorSheet(
+            snippet = snippet,
+            onDismiss = { inspectedSnippet = null },
+            onSaveToWorkspace = onSaveSnippetToWorkspace,
+            onRunInConsole = onRunCodeInConsole,
+            onAskBotReverseEngineer = onSendMessage
+        )
+    }
 }
 
 @Composable
@@ -941,6 +1020,7 @@ private fun ChatMessageRow(
     onExplainBotReasoning: (ChatMessage) -> Unit,
     onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit,
     onRunCodeInConsole: ((String, String) -> Unit)? = null,
+    onInspectCode: ((String?, String) -> Unit)? = null,
     onDetailsClick: () -> Unit,
     onOpenSpawnedBot: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -948,18 +1028,29 @@ private fun ChatMessageRow(
     val workspaceColors = LocalWorkspaceColors.current
     when (message.senderType) {
         MessageSenderType.USER -> {
+            val formattedUserContent = remember(message.content, message.isMonospace) {
+                val raw = message.content
+                val hasFence = raw.contains("```") || raw.contains("~~~") ||
+                    raw.contains("'''") || raw.contains("\"\"\"")
+                if (message.isMonospace && !hasFence) {
+                    "```\n$raw\n```"
+                } else {
+                    raw
+                }
+            }
             Row(
                 modifier = modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.widthIn(max = 560.dp)
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.widthIn(min = 56.dp, max = 580.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (message.hasImageAttachment) {
                             Text(
@@ -968,14 +1059,13 @@ private fun ChatMessageRow(
                                 color = MaterialTheme.colorScheme.secondary
                             )
                         }
-                        Text(
-                            text = message.content,
-                            style = if (message.isMonospace) {
-                                MonoCodeStyle
-                            } else {
-                                MaterialTheme.typography.bodyMedium
-                            },
-                            color = MaterialTheme.colorScheme.onSurface
+                        MarkdownContentView(
+                            text = formattedUserContent,
+                            textColor = MaterialTheme.colorScheme.onSurface,
+                            onRunCodeInConsole = onRunCodeInConsole,
+                            onInspectCode = onInspectCode,
+                            enableFolding = true,
+                            startCollapsedIfLong = true
                         )
                     }
                 }
@@ -995,6 +1085,7 @@ private fun ChatMessageRow(
                 onExplainReasoning = onExplainBotReasoning,
                 onForwardMessage = onForwardBotMessage,
                 onRunCodeInConsole = onRunCodeInConsole,
+                onInspectCode = onInspectCode,
                 modifier = modifier
             )
         }
@@ -1004,7 +1095,7 @@ private fun ChatMessageRow(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1031,7 +1122,10 @@ private fun ChatMessageRow(
                                 .padding(top = 2.dp)
                                 .size(20.dp)
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             if (isAnalysis) {
                                 Text(
                                     text = message.senderName,
@@ -1039,14 +1133,13 @@ private fun ChatMessageRow(
                                     color = MaterialTheme.colorScheme.secondary
                                 )
                             }
-                            Text(
+                            MarkdownContentView(
                                 text = message.content,
-                                style = if (isAnalysis) {
-                                    MaterialTheme.typography.bodyMedium
-                                } else {
-                                    MaterialTheme.typography.titleMedium
-                                },
-                                color = MaterialTheme.colorScheme.onSurface
+                                textColor = MaterialTheme.colorScheme.onSurface,
+                                onRunCodeInConsole = onRunCodeInConsole,
+                                onInspectCode = onInspectCode,
+                                enableFolding = true,
+                                startCollapsedIfLong = isAnalysis
                             )
                         }
                     }
@@ -1070,7 +1163,9 @@ private fun ChatMessageRow(
         MessageSenderType.TOOL_CARD -> {
             ToolExecutionCard(
                 message = message,
-                onOpenSpawnedBot = onOpenSpawnedBot
+                onOpenSpawnedBot = onOpenSpawnedBot,
+                onRunCodeInConsole = onRunCodeInConsole,
+                onInspectCode = onInspectCode
             )
         }
     }
@@ -1079,7 +1174,9 @@ private fun ChatMessageRow(
 @Composable
 private fun ToolExecutionCard(
     message: ChatMessage,
-    onOpenSpawnedBot: (String) -> Unit
+    onOpenSpawnedBot: (String) -> Unit,
+    onRunCodeInConsole: ((String, String) -> Unit)? = null,
+    onInspectCode: ((String?, String) -> Unit)? = null
 ) {
     val label = message.senderName.lowercase()
     val icon = when {
@@ -1100,7 +1197,7 @@ private fun ToolExecutionCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("tool_execution_card")
@@ -1142,16 +1239,23 @@ private fun ToolExecutionCard(
                 }
             }
             if (message.content.isNotBlank()) {
-                Text(
-                    text = message.content,
-                    style = if (message.isMonospace) {
-                        MonoCodeStyle
+                val formattedToolContent = remember(message.content, message.isMonospace) {
+                    val raw = message.content
+                    val hasFence = raw.contains("```") || raw.contains("~~~") ||
+                        raw.contains("'''") || raw.contains("\"\"\"")
+                    if (message.isMonospace && !hasFence) {
+                        "```\n$raw\n```"
                     } else {
-                        MaterialTheme.typography.bodySmall
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis
+                        raw
+                    }
+                }
+                MarkdownContentView(
+                    text = formattedToolContent,
+                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onRunCodeInConsole = onRunCodeInConsole,
+                    onInspectCode = onInspectCode,
+                    enableFolding = true,
+                    startCollapsedIfLong = true
                 )
             }
         }
@@ -1163,10 +1267,11 @@ private fun StreamingStatusBubble(
     botName: String,
     text: String?,
     statusLabel: String?,
-    onRunCodeInConsole: ((String, String) -> Unit)? = null
+    onRunCodeInConsole: ((String, String) -> Unit)? = null,
+    onInspectCode: ((String?, String) -> Unit)? = null
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
         modifier = Modifier.widthIn(max = 620.dp)
@@ -1193,7 +1298,9 @@ private fun StreamingStatusBubble(
             if (!text.isNullOrEmpty()) {
                 MarkdownContentView(
                     text = text,
-                    onRunCodeInConsole = onRunCodeInConsole
+                    onRunCodeInConsole = onRunCodeInConsole,
+                    onInspectCode = onInspectCode,
+                    enableFolding = false
                 )
             }
         }
@@ -1245,73 +1352,138 @@ private fun EmptyThreadState(
     modifier: Modifier = Modifier
 ) {
     val workspaceColors = LocalWorkspaceColors.current
+    val accentColor = thread?.let { Color(it.accentHex) } ?: MaterialTheme.colorScheme.primary
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (thread != null) {
-            BotAvatar(
-                shape = thread.avatarShape,
-                accentHex = thread.accentHex,
-                size = 96.dp,
-                style = thread.avatarStyle,
-                showAmbientGlow = thread.avatarStyle == BotAvatarStyle.PLUSH,
-                tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
-                animated = true,
-                interactive = true,
-                isThinking = isThinking,
-                modifier = Modifier.testTag("empty_state_hero_avatar")
-            )
-            Spacer(modifier = Modifier.height(2.dp))
+            Box(
+                modifier = Modifier
+                    .size(144.dp)
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.22f),
+                                accentColor.copy(alpha = 0.05f),
+                                Color.Transparent
+                            )
+                        ),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                BotAvatar(
+                    shape = thread.avatarShape,
+                    accentHex = thread.accentHex,
+                    size = 96.dp,
+                    style = thread.avatarStyle,
+                    showAmbientGlow = thread.avatarStyle == BotAvatarStyle.PLUSH,
+                    tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
+                    animated = true,
+                    interactive = true,
+                    isThinking = isThinking,
+                    modifier = Modifier.testTag("empty_state_hero_avatar")
+                )
+            }
         }
-        Text(
-            text = thread?.title ?: "Workspace",
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 22.sp
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(2.dp))
-
         Column(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onEndpointClick)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .testTag("empty_state_endpoint_button"),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = stringResource(R.string.empty_endpoint_label),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = endpointDisplayUrl,
-                style = MonoCodeStyle.copy(fontSize = 13.5.sp),
-                color = workspaceColors.endpointText,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = if (isCustomEndpoint) {
-                    stringResource(R.string.empty_endpoint_custom_hint)
-                } else {
-                    stringResource(R.string.empty_endpoint_gemini_hint, engineLabel)
-                },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = thread?.title ?: "Workspace",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 23.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
+            thread?.roleLabel?.takeIf { it.isNotBlank() }?.let { role ->
+                Surface(
+                    shape = CircleShape,
+                    color = accentColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f))
+                ) {
+                    Text(
+                        text = role,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Surface(
+            onClick = onEndpointClick,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .testTag("empty_state_endpoint_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isCustomEndpoint) MaterialTheme.colorScheme.primary else Color(0xFF3FB950)
+                        )
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.empty_endpoint_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = endpointDisplayUrl,
+                        style = MonoCodeStyle.copy(fontSize = 12.5.sp),
+                        color = workspaceColors.endpointText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isCustomEndpoint) {
+                            stringResource(R.string.empty_endpoint_custom_hint)
+                        } else {
+                            stringResource(R.string.empty_endpoint_gemini_hint, engineLabel)
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

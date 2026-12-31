@@ -103,18 +103,16 @@ class WorkspaceRepository(
             dao.deleteThreadById("reverse-engineering")
             dao.deleteThreadById("smali")
             val seedThreads = WorkspaceSeedData.initialThreads()
-            val seedMessages = WorkspaceSeedData.initialMessages()
             val missingThreads = seedThreads.filter { dao.getThreadById(it.id) == null }
             if (missingThreads.isNotEmpty()) {
                 dao.insertThreads(missingThreads)
-                val missingIds = missingThreads.map { it.id }.toSet()
-                dao.insertMessages(seedMessages.filter { it.threadId in missingIds })
             }
         }
         if (dao.getThreadCount() == 0) {
             dao.insertThreads(WorkspaceSeedData.initialThreads())
-            dao.insertMessages(WorkspaceSeedData.initialMessages())
         }
+        dao.deleteLegacySeedMessages()
+        dao.resetStaleEmptyPreviews()
         if (dao.getEndpointById("local-frida-bridge") != null) {
             dao.deleteEndpointById("local-frida-bridge")
         }

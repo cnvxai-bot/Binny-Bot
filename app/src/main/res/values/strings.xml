@@ -69,7 +69,6 @@
     <string name="computer_release_control">Release control</string>
     <string name="computer_help_title">Live Computer</string>
     <string name="composer_ask_placeholder">Ask %1$s</string>
-    <string name="header_main_chat_badge">Main chat · %1$d</string>
     <string name="empty_endpoint_label">Endpoint:</string>
     <string name="empty_endpoint_custom_hint">Custom bot endpoint active · Tap to change</string>
     <string name="empty_endpoint_gemini_hint">%1$s active · Tap to change</string>

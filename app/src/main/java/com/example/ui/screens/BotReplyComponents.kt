@@ -50,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -115,7 +116,8 @@ internal fun BotReplyBubble(
     onExplainReasoning: (ChatMessage) -> Unit,
     onForwardMessage: (ChatMessage, String, String, Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    onRunCodeInConsole: ((String, String) -> Unit)? = null
+    onRunCodeInConsole: ((String, String) -> Unit)? = null,
+    onInspectCode: ((String?, String) -> Unit)? = null
 ) {
     val haptics = rememberWorkspaceHaptics()
     val reducedMotion = LocalReducedMotion.current
@@ -165,7 +167,7 @@ internal fun BotReplyBubble(
         targetValue = if (showMenu || isTransformingThis) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
         } else {
-            MaterialTheme.colorScheme.outlineVariant
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f)
         },
         animationSpec = if (reducedMotion) tween(0) else tween(180),
         label = "bot_reply_border_color"
@@ -177,7 +179,7 @@ internal fun BotReplyBubble(
     ) {
         Box {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     width = if (showMenu || isTransformingThis) 1.5.dp else 1.dp,
@@ -219,7 +221,7 @@ internal fun BotReplyBubble(
                     .testTag("bot_reply_card_${message.id}")
             ) {
                 Column(
-                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 12.dp),
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
@@ -255,7 +257,9 @@ internal fun BotReplyBubble(
                                     } else {
                                         MaterialTheme.colorScheme.surfaceContainerHigh
                                     },
-                                    modifier = Modifier.testTag("bot_reply_thinking_chip_${message.id}")
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("bot_reply_thinking_chip_${message.id}")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -408,6 +412,7 @@ internal fun BotReplyBubble(
                     MarkdownContentView(
                         text = displayedText,
                         onRunCodeInConsole = onRunCodeInConsole,
+                        onInspectCode = onInspectCode,
                         modifier = Modifier.padding(end = 10.dp)
                     )
                 }
