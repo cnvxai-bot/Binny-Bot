@@ -33,17 +33,17 @@ class SandboxedComputerTest {
     fun `file workspace writes reads searches isolates scopes and blocks traversal`() {
         val workspace = BotFileWorkspace(tempFolder.newFolder("ws"))
 
-        workspace.writeFile("bot-a", "notes/recon.txt", "target=libssl.so", FileScope.BOT)
-        workspace.writeFile("bot-a", "notes/recon.txt", "\noffset=0x1a20", FileScope.BOT, append = true)
+        workspace.writeFile("bot-a", "notes/plan.txt", "target=app-ui", FileScope.BOT)
+        workspace.writeFile("bot-a", "notes/plan.txt", "\nstep=build-cards", FileScope.BOT, append = true)
         workspace.writeFile("bot-a", "handoff.txt", "shared-token", FileScope.SHARED)
 
-        assertEquals("target=libssl.so\noffset=0x1a20", workspace.readFileText("bot-a", "notes/recon.txt", FileScope.BOT))
+        assertEquals("target=app-ui\nstep=build-cards", workspace.readFileText("bot-a", "notes/plan.txt", FileScope.BOT))
         assertTrue(workspace.listFiles("bot-b", ".", FileScope.BOT).isEmpty())
         assertEquals("shared-token", workspace.readFileText("bot-b", "handoff.txt", FileScope.SHARED))
 
-        val matches = workspace.searchFiles("bot-a", "0x1a20", FileScope.BOT)
+        val matches = workspace.searchFiles("bot-a", "build-cards", FileScope.BOT)
         assertEquals(1, matches.size)
-        assertTrue(matches.first().contains("notes/recon.txt"))
+        assertTrue(matches.first().contains("notes/plan.txt"))
 
         var threwTraversal = false
         try {
@@ -61,8 +61,8 @@ class SandboxedComputerTest {
         }
         assertTrue("Expected absolute traversal to throw SecurityException", threwAbsoluteTraversal)
 
-        assertTrue(workspace.deletePath("bot-a", "notes/recon.txt", FileScope.BOT))
-        assertFalse(workspace.deletePath("bot-a", "notes/recon.txt", FileScope.BOT))
+        assertTrue(workspace.deletePath("bot-a", "notes/plan.txt", FileScope.BOT))
+        assertFalse(workspace.deletePath("bot-a", "notes/plan.txt", FileScope.BOT))
     }
 
     @Test
@@ -86,15 +86,6 @@ class SandboxedComputerTest {
         val sha = shell.execute("bot-1", "sha256 sample.txt")
         assertTrue(sha.isSuccess)
         assertTrue(sha.output.length >= 64)
-
-        val stringsRes = shell.execute("bot-1", "strings sample.txt")
-        assertTrue(stringsRes.isSuccess)
-        assertTrue(stringsRes.output.contains("hello-binnylab"))
-
-        val hexRes = shell.execute("bot-1", "hexdump sample.txt")
-        assertTrue(hexRes.isSuccess)
-        assertTrue(hexRes.output.contains("0000  "))
-        assertTrue(hexRes.output.contains("hello-binnylab"))
 
         val unknown = shell.execute("bot-1", "sudo rm -rf /")
         assertFalse(unknown.isSuccess)
@@ -154,22 +145,22 @@ class SandboxedComputerTest {
             ToolExecutionResult(
                 tool = "run_helper",
                 summary = "Helper completed",
-                output = "Found 2 JNI hooks",
+                output = "Generated 2 unit tests",
                 isSuccess = true,
                 durationMs = 42L,
-                helperBotName = "JNIHelper"
+                helperBotName = "TestHelper"
             )
         )
         assertTrue(formatted.contains("""tool="run_helper""""))
-        assertTrue(formatted.contains("""helper="JNIHelper""""))
-        assertTrue(formatted.contains("Found 2 JNI hooks"))
+        assertTrue(formatted.contains("""helper="TestHelper""""))
+        assertTrue(formatted.contains("Generated 2 unit tests"))
 
-        val memories = listOf(BotMemory(id = 1L, threadId = "b1", key = "target", value = "libnative.so", category = "finding"))
+        val memories = listOf(BotMemory(id = 1L, threadId = "b1", key = "target", value = "MainScreen.kt", category = "finding"))
         val bots = listOf(
             BotThread(
                 id = "b2",
-                title = "SmaliBot",
-                roleLabel = "Smali",
+                title = "CodeBot",
+                roleLabel = "Coding",
                 avatarShape = BotAvatarShape.HEXAGON,
                 accentHex = 0xFF0A84FF,
                 isFeatured = false,
@@ -185,12 +176,12 @@ class SandboxedComputerTest {
             baseInstruction = "Base",
             botTitle = "Main",
             memories = memories,
-            workspaceListing = "recon.txt",
+            workspaceListing = "plan.txt",
             existingBots = bots,
             allowSpawningAndHelpers = true
         )
-        assertTrue(mainPrompt.contains("target: libnative.so"))
-        assertTrue(mainPrompt.contains("recon.txt"))
+        assertTrue(mainPrompt.contains("target: MainScreen.kt"))
+        assertTrue(mainPrompt.contains("plan.txt"))
         assertTrue(mainPrompt.contains("spawn_bot"))
         assertTrue(mainPrompt.contains("run_helper"))
 

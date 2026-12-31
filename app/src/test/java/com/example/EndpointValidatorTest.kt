@@ -14,8 +14,8 @@ class EndpointValidatorTest {
     @Test
     fun validate_whenValidHttpsUrl_returnsValid() {
         val result = EndpointValidator.validate(
-            name = "Frida Bridge",
-            rawUrl = "https://symbols.example.com/api/",
+            name = "API Bridge",
+            rawUrl = "https://api.example.com/v1/",
             timeoutMsText = "8000",
             headerKey = "X-Binny-Auth"
         )
@@ -25,7 +25,7 @@ class EndpointValidatorTest {
         assertNull(result.urlError)
         assertNull(result.timeoutError)
         assertNull(result.headerError)
-        assertEquals("https://symbols.example.com/api", result.normalizedUrl)
+        assertEquals("https://api.example.com/v1", result.normalizedUrl)
         assertEquals(8000, result.parsedTimeoutMs)
     }
 

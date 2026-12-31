@@ -62,16 +62,16 @@ class OpenAiCompatibleServiceTest {
     fun parseStructuredTriageJson_handlesOptionalMarkdownFence() {
         val fenced = """
             ```json
-            {"riskLevel":"high","summary":"Suspicious reflection call","indicators":["DexClassLoader"],"recommendedBot":"smali/bytecode-parser","nextSteps":["Inspect invoke-virtual"]}
+            {"riskLevel":"high","summary":"Missing error handling on HTTP call","indicators":["Unchecked response body"],"recommendedBot":"Code Architect","nextSteps":["Wrap call in runCatching"]}
             ```
         """.trimIndent()
 
         val result = OpenAiCompatibleService.parseStructuredTriageJson(fenced)
         assertEquals("HIGH", result.riskLevel)
-        assertEquals("Suspicious reflection call", result.summary)
-        assertEquals(listOf("DexClassLoader"), result.indicators)
-        assertEquals("smali/bytecode-parser", result.recommendedBot)
-        assertEquals(listOf("Inspect invoke-virtual"), result.nextSteps)
+        assertEquals("Missing error handling on HTTP call", result.summary)
+        assertEquals(listOf("Unchecked response body"), result.indicators)
+        assertEquals("Code Architect", result.recommendedBot)
+        assertEquals(listOf("Wrap call in runCatching"), result.nextSteps)
     }
 
     @Test

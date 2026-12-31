@@ -9,7 +9,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.GeminiWorkspaceService
 import com.example.data.ai.OpenAiCompatibleService
-import com.example.data.apk.ApkInspectorService
 import com.example.data.computer.BotFileWorkspace
 import com.example.data.computer.ScriptExecutionResult
 import com.example.data.local.PreferencesRepository
@@ -17,7 +16,6 @@ import com.example.data.local.SecureCredentialStore
 import com.example.data.local.WorkspaceDatabase
 import com.example.data.network.EndpointProbeService
 import com.example.data.repository.WorkspaceRepository
-import com.example.domain.model.ApkInspectionReport
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
@@ -33,7 +31,6 @@ import com.example.domain.model.ExportedReport
 import com.example.domain.model.FileScope
 import com.example.domain.model.GEMINI_OVERRIDE_PREFIX
 import com.example.domain.model.GeminiModelTier
-import com.example.domain.model.InstalledAppInfo
 import com.example.domain.model.ReportFormat
 import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
@@ -85,30 +82,6 @@ data class MessageTransformState(
     val partialText: String = ""
 )
 
-data class HexEditorFileState(
-    val filePath: String,
-    val scope: FileScope,
-    val bytes: ByteArray,
-    val loadId: Long = System.currentTimeMillis()
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is HexEditorFileState) return false
-        return filePath == other.filePath &&
-            scope == other.scope &&
-            loadId == other.loadId &&
-            bytes.contentEquals(other.bytes)
-    }
-
-    override fun hashCode(): Int {
-        var result = filePath.hashCode()
-        result = 31 * result + scope.hashCode()
-        result = 31 * result + bytes.contentHashCode()
-        result = 31 * result + loadId.hashCode()
-        return result
-    }
-}
-
 data class ComputerUiState(
     val terminalHistory: List<ShellCommandResult> = emptyList(),
     val isRunningCommand: Boolean = false,
@@ -118,7 +91,6 @@ data class ComputerUiState(
     val workspaceFiles: List<WorkspaceFileEntry> = emptyList(),
     val openFilePath: String? = null,
     val openFileContent: String = "",
-    val hexFile: HexEditorFileState? = null,
     val browserResult: BrowseResult? = null,
     val isBrowsing: Boolean = false,
     val browserError: String? = null
@@ -245,11 +217,6 @@ data class WorkspaceUiState(
     val aiState: AiStreamState = AiStreamState.Idle,
     val isTriageRunning: Boolean = false,
     val attachedImageBitmap: Bitmap? = null,
-    val attachedApk: ApkInspectionReport? = null,
-    val isInspectingApk: Boolean = false,
-    val installedApps: List<InstalledAppInfo> = emptyList(),
-    val isLoadingApps: Boolean = false,
-    val showSystemApps: Boolean = false,
     val activeMemories: List<BotMemory> = emptyList(),
     val toolLogs: List<ToolExecutionLog> = emptyList(),
     val computerState: ComputerUiState = ComputerUiState(),
@@ -286,8 +253,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    private val apkInspector = ApkInspectorService(application)
-
     private val searchQueryFlow = MutableStateFlow("")
     private val isSearchVisibleFlow = MutableStateFlow(false)
     private val aiStateFlow = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
@@ -295,11 +260,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val isTriageRunningFlow = MutableStateFlow(false)
     private val messageTransformFlow = MutableStateFlow<MessageTransformState?>(null)
     private val attachedImageFlow = MutableStateFlow<Bitmap?>(null)
-    private val attachedApkFlow = MutableStateFlow<ApkInspectionReport?>(null)
-    private val isInspectingApkFlow = MutableStateFlow(false)
-    private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
-    private val isLoadingAppsFlow = MutableStateFlow(false)
-    private val showSystemAppsFlow = MutableStateFlow(false)
     private val computerStateFlow = MutableStateFlow(ComputerUiState())
     private val endpointFormFlow = MutableStateFlow(EndpointFormState())
     private val activityFeedFlow = MutableStateFlow(
@@ -357,16 +317,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         InteractiveBundle(query, searchVisible, aiState, triageRunning, bitmap)
     }
 
-    private val apkUiFlow = combine(
-        attachedApkFlow,
-        isInspectingApkFlow,
-        installedAppsFlow,
-        isLoadingAppsFlow,
-        showSystemAppsFlow
-    ) { attachedApk, isInspecting, installedApps, isLoadingApps, showSystem ->
-        ApkBundle(attachedApk, isInspecting, installedApps, isLoadingApps, showSystem)
-    }
-
     private val allMemoryStatsFlow = repository.observeAllMemories().map { list ->
         val memCounts = mutableMapOf<String, Int>()
         val skillCounts = mutableMapOf<String, Int>()
@@ -401,10 +351,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<WorkspaceUiState> = combine(
         coreDataFlow,
         interactiveUiFlow,
-        apkUiFlow,
         agentExtrasFlow,
         messageTransformFlow
-    ) { core, interactive, apkUi, extras, transformState ->
+    ) { core, interactive, extras, transformState ->
         val styledThreads = core.threads.map { thread ->
             val style = if (thread.id in core.prefs.flatBotIds) {
                 BotAvatarStyle.FLAT
@@ -477,11 +426,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             aiState = interactive.aiState,
             isTriageRunning = interactive.triageRunning,
             attachedImageBitmap = interactive.bitmap,
-            attachedApk = apkUi.attachedApk,
-            isInspectingApk = apkUi.isInspectingApk,
-            installedApps = apkUi.installedApps,
-            isLoadingApps = apkUi.isLoadingApps,
-            showSystemApps = apkUi.showSystemApps,
             activeMemories = extras.memories,
             toolLogs = extras.toolLogs,
             computerState = extras.computerState,
@@ -583,108 +527,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         attachedImageFlow.value = null
     }
 
-    fun attachApkFromUri(uri: Uri) {
-        if (isInspectingApkFlow.value) return
-        val threadId = uiState.value.activeThread?.id
-        viewModelScope.launch {
-            isInspectingApkFlow.value = true
-            try {
-                val report = apkInspector.inspectApkUri(
-                    uri = uri,
-                    workspace = repository.fileWorkspace,
-                    threadId = threadId
-                )
-                attachedApkFlow.value = report
-                refreshWorkspaceFiles(FileScope.BOT)
-                val sizeLabel = ApkInspectorService.formatByteSize(report.apkSizeBytes)
-                val extractedLabel = if (report.extractedBinaries.isNotEmpty()) {
-                    ", ${report.extractedBinaries.size} extracted to workspace"
-                } else ""
-                recordActivity(
-                    "APK Attached",
-                    "${report.displayName} (${report.packageName}, $sizeLabel, ${report.dexCount} DEX$extractedLabel)"
-                )
-                _toastEvents.tryEmit(
-                    "Attached ${report.displayName} ($sizeLabel${if (report.extractedBinaries.isNotEmpty()) " · ${report.extractedBinaries.size} binaries extracted" else ""})"
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "APK inspection failed", e)
-                val msg = e.localizedMessage ?: "Could not inspect selected APK file."
-                recordActivity("APK Inspection Failed", msg, isError = true)
-                _toastEvents.tryEmit(msg)
-            } finally {
-                isInspectingApkFlow.value = false
-            }
-        }
-    }
-
-    fun loadInstalledApps(includeSystem: Boolean = showSystemAppsFlow.value) {
-        showSystemAppsFlow.value = includeSystem
-        viewModelScope.launch {
-            isLoadingAppsFlow.value = true
-            try {
-                val apps = apkInspector.loadInstalledApps(includeSystemApps = includeSystem)
-                installedAppsFlow.value = apps
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Loading installed apps failed", e)
-                _toastEvents.tryEmit("Could not load installed apps.")
-            } finally {
-                isLoadingAppsFlow.value = false
-            }
-        }
-    }
-
-    fun attachInstalledApp(packageName: String) {
-        if (isInspectingApkFlow.value) return
-        val threadId = uiState.value.activeThread?.id
-        viewModelScope.launch {
-            isInspectingApkFlow.value = true
-            try {
-                val report = apkInspector.inspectInstalledApp(
-                    packageName = packageName,
-                    workspace = repository.fileWorkspace,
-                    threadId = threadId
-                )
-                attachedApkFlow.value = report
-                refreshWorkspaceFiles(FileScope.BOT)
-                val sizeLabel = ApkInspectorService.formatByteSize(report.apkSizeBytes)
-                val extractedLabel = if (report.extractedBinaries.isNotEmpty()) {
-                    ", ${report.extractedBinaries.size} extracted to workspace"
-                } else ""
-                recordActivity(
-                    "Installed App Attached",
-                    "${report.displayName} (${report.packageName}, $sizeLabel, ${report.dexCount} DEX$extractedLabel)"
-                )
-                _toastEvents.tryEmit(
-                    "Attached ${report.displayName} ($sizeLabel${if (report.extractedBinaries.isNotEmpty()) " · ${report.extractedBinaries.size} binaries extracted" else ""})"
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Installed app inspection failed", e)
-                val msg = e.localizedMessage ?: "Could not inspect $packageName."
-                recordActivity("App Inspection Failed", msg, isError = true)
-                _toastEvents.tryEmit(msg)
-            } finally {
-                isInspectingApkFlow.value = false
-            }
-        }
-    }
-
-    fun clearAttachedApk() {
-        attachedApkFlow.value = null
-    }
-
     fun sendMessage(rawText: String) {
         val thread = uiState.value.activeThread ?: return
         val attached = attachedImageFlow.value
-        val attachedApk = attachedApkFlow.value
         val trimmed = rawText.trim()
-        if (trimmed.isEmpty() && attached == null && attachedApk == null) return
+        if (trimmed.isEmpty() && attached == null) return
 
         // Route leading @mention directly to teammate bot and mirror reply inline
         val mentionMatch = if (attached == null) {
@@ -697,10 +544,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             null
         }
         if (mentionMatch != null) {
-            val formattedApk = attachedApk?.let {
-                "${it.toPromptContext(ApkInspectorService.formatByteSize(it.apkSizeBytes))}\n\n"
-            }.orEmpty()
-            attachedApkFlow.value = null
             val resolvedEngine = resolveBotEngine(
                 thread = mentionMatch.targetBot,
                 endpoints = uiState.value.endpoints,
@@ -721,7 +564,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         sourceThread = thread,
                         targetBot = mentionMatch.targetBot,
                         originalUserText = trimmed,
-                        mentionBody = formattedApk + mentionMatch.messageBody,
+                        mentionBody = mentionMatch.messageBody,
                         modelTier = resolvedEngine.geminiTier,
                         activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
                     )
@@ -744,17 +587,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val questionText = when {
-            trimmed.isNotEmpty() -> trimmed
-            attachedApk != null -> "Analyze this APK's attack surface, permissions, frameworks, and key reverse-engineering entry points."
-            else -> "Analyze this attached screenshot or binary view."
-        }
-        val promptToSend = if (attachedApk != null) {
-            val formattedSize = ApkInspectorService.formatByteSize(attachedApk.apkSizeBytes)
-            "${attachedApk.toPromptContext(formattedSize)}\n\n$questionText"
-        } else {
-            questionText
-        }
+        val promptToSend = trimmed.ifEmpty { "Analyze this attached image or screenshot." }
 
         val resolvedEngine = resolveBotEngine(
             thread = thread,
@@ -769,7 +602,6 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val providerLabel = activeOpenAi?.name ?: "Gemini"
 
         attachedImageFlow.value = null
-        attachedApkFlow.value = null
         aiStateFlow.value = AiStreamState.Loading
 
         activeStreamJob?.cancel()
@@ -1025,20 +857,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val thread = uiState.value.activeThread ?: return
         if (isTriageRunningFlow.value) return
 
-        val attachedApk = attachedApkFlow.value
-        val apkContext = attachedApk?.let {
-            it.toPromptContext(ApkInspectorService.formatByteSize(it.apkSizeBytes))
-        }
-        val baseContext = customSnippet?.trim()?.takeIf { it.isNotEmpty() }
+        val contextText = customSnippet?.trim()?.takeIf { it.isNotEmpty() }
             ?: uiState.value.messages
                 .takeLast(6)
                 .joinToString("\n") { "${it.senderName}: ${it.content}" }
-                .ifBlank { "Workspace channel ${thread.title} (${thread.roleLabel}) ready for initial triage." }
-        val contextText = if (apkContext != null) {
-            "$apkContext\n\n$baseContext"
-        } else {
-            baseContext
-        }
+                .ifBlank { "Workspace channel ${thread.title} (${thread.roleLabel}) ready for structured review." }
 
         val resolvedEngine = resolveBotEngine(
             thread = thread,
@@ -1060,19 +883,19 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     activeOpenAiEndpoint = activeOpenAi
                 )
                 recordActivity(
-                    "Structured Triage Complete",
-                    "${thread.title}: ${result.riskLevel} risk — recommended ${result.recommendedBot}"
+                    "Structured Review Complete",
+                    "${thread.title}: ${result.riskLevel} priority — suggested ${result.recommendedBot}"
                 )
-                _toastEvents.tryEmit("$providerLabel triage complete (${result.riskLevel})")
+                _toastEvents.tryEmit("$providerLabel review complete (${result.riskLevel})")
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Structured triage timed out", e)
-                val msg = "Structured triage timed out. Please retry."
+                Log.e(TAG, "Structured review timed out", e)
+                val msg = "Structured review timed out. Please retry."
                 aiStateFlow.value = AiStreamState.Error(thread.id, msg)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Structured triage failed", e)
-                val msg = e.localizedMessage ?: "Structured triage failed."
+                Log.e(TAG, "Structured review failed", e)
+                val msg = e.localizedMessage ?: "Structured review failed."
                 aiStateFlow.value = AiStreamState.Error(thread.id, msg)
             } finally {
                 isTriageRunningFlow.value = false
@@ -1117,7 +940,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 avatarShape = avatarShape,
                 accentHex = accentHex,
                 instruction = instruction.ifBlank {
-                    "You are $title, a specialized reverse engineering assistant in BinnyLab."
+                    "You are $title, a helpful general, coding, and app-building assistant in BinnyLab."
                 },
                 avatarStyle = avatarStyle
             )
@@ -1363,7 +1186,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 avatarShape = shape,
                 accentHex = accentHex,
                 systemInstruction = systemInstruction.ifBlank {
-                    "You are $title, a specialized reverse engineering assistant in BinnyLab."
+                    "You are $title, a helpful general, coding, and app-building assistant in BinnyLab."
                 },
                 avatarStyle = avatarStyle,
                 sectionName = sectionName,
@@ -1896,129 +1719,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun openFileInHexEditor(
-        relativePath: String,
-        scope: FileScope = computerStateFlow.value.fileScope
-    ) {
-        val thread = uiState.value.activeThread ?: return
-        viewModelScope.launch {
-            runCatching {
-                repository.readWorkspaceFileBytes(thread.id, relativePath, scope)
-            }.onSuccess { bytes ->
-                computerStateFlow.value = computerStateFlow.value.copy(
-                    hexFile = HexEditorFileState(
-                        filePath = relativePath,
-                        scope = scope,
-                        bytes = bytes
-                    )
-                )
-            }.onFailure { err ->
-                _toastEvents.tryEmit(err.localizedMessage ?: "Could not open file in hex editor")
-            }
-        }
-    }
 
-    fun openBinaryUriInHexEditor(uri: Uri) {
-        val thread = uiState.value.activeThread ?: return
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val resolver = getApplication<Application>().contentResolver
-                    val maxBytes = com.example.data.computer.BotFileWorkspace.MAX_FILE_BYTES.toInt()
-                    val displayName = resolveDocumentDisplayName(uri) ?: "imported.bin"
-                    val rawBytes = resolver.openInputStream(uri)?.use { stream ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        var total = 0
-                        while (total < maxBytes) {
-                            val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            total += read
-                        }
-                        out.toByteArray()
-                    } ?: throw java.io.IOException("Unable to read selected file.")
-                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "imported.bin" }
-                    val saved = repository.writeWorkspaceFileBytes(
-                        threadId = thread.id,
-                        path = "hex/$safeName",
-                        bytes = rawBytes,
-                        scope = FileScope.BOT
-                    )
-                    saved.relativePath to rawBytes
-                }
-            }.onSuccess { (path, bytes) ->
-                computerStateFlow.value = computerStateFlow.value.copy(
-                    hexFile = HexEditorFileState(
-                        filePath = path,
-                        scope = FileScope.BOT,
-                        bytes = bytes
-                    )
-                )
-                refreshWorkspaceFiles(FileScope.BOT)
-                _toastEvents.tryEmit("Loaded ${bytes.size} bytes into Hex Editor")
-            }.onFailure { err ->
-                _toastEvents.tryEmit(err.localizedMessage ?: "Could not import binary file")
-            }
-        }
-    }
-
-    fun createEmptyHexBuffer(fileName: String = "patch.bin") {
-        val thread = uiState.value.activeThread ?: return
-        val safeName = fileName.trim().replace(Regex("[^A-Za-z0-9._/-]"), "_").ifBlank { "patch.bin" }
-        val initialBytes = ByteArray(64)
-        viewModelScope.launch {
-            runCatching {
-                repository.writeWorkspaceFileBytes(thread.id, safeName, initialBytes, computerStateFlow.value.fileScope)
-            }.onSuccess { entry ->
-                computerStateFlow.value = computerStateFlow.value.copy(
-                    hexFile = HexEditorFileState(
-                        filePath = entry.relativePath,
-                        scope = entry.scope,
-                        bytes = initialBytes
-                    )
-                )
-                refreshWorkspaceFiles(entry.scope)
-            }.onFailure { err ->
-                _toastEvents.tryEmit(err.localizedMessage ?: "Could not create binary buffer")
-            }
-        }
-    }
-
-    fun saveHexFile(path: String, bytes: ByteArray, scope: FileScope) {
-        val thread = uiState.value.activeThread ?: return
-        viewModelScope.launch {
-            runCatching {
-                repository.writeWorkspaceFileBytes(thread.id, path, bytes, scope)
-            }.onSuccess { entry ->
-                computerStateFlow.value = computerStateFlow.value.copy(
-                    hexFile = HexEditorFileState(
-                        filePath = entry.relativePath,
-                        scope = scope,
-                        bytes = bytes.copyOf()
-                    )
-                )
-                refreshWorkspaceFiles(scope)
-                _toastEvents.tryEmit("Saved ${bytes.size} bytes to ${entry.relativePath}")
-            }.onFailure { err ->
-                _toastEvents.tryEmit(err.localizedMessage ?: "Could not save binary file")
-            }
-        }
-    }
-
-    fun closeHexFile() {
-        computerStateFlow.value = computerStateFlow.value.copy(hexFile = null)
-    }
-
-    private fun resolveDocumentDisplayName(uri: Uri): String? {
-        return runCatching {
-            val resolver = getApplication<Application>().contentResolver
-            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                }
-        }.getOrNull()
-    }
 
     fun browseLiveUrl(rawUrl: String) {
         val thread = uiState.value.activeThread ?: return
@@ -2071,13 +1772,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private data class ApkBundle(
-        val attachedApk: ApkInspectionReport?,
-        val isInspectingApk: Boolean,
-        val installedApps: List<InstalledAppInfo>,
-        val isLoadingApps: Boolean,
-        val showSystemApps: Boolean
-    )
+
 
     private data class AgentExtrasBundle(
         val memories: List<BotMemory>,

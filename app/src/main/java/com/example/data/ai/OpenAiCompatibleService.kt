@@ -161,11 +161,11 @@ class OpenAiCompatibleService(
         }
 
         val url = EndpointValidator.resolveOpenAiChatCompletionsUrl(endpoint.baseUrl)
-        val systemPrompt = "You are BinnyLab's Reverse Engineering Triage Engine. " +
+        val systemPrompt = "You are BinnyLab's Structured Review Assistant. " +
             "Respond strictly with valid JSON containing keys: " +
-            "riskLevel (one of LOW, MEDIUM, HIGH, CRITICAL), " +
-            "summary (string), indicators (array of strings), " +
-            "recommendedBot (string), nextSteps (array of strings)."
+            "riskLevel (complexity/priority: one of LOW, MEDIUM, HIGH, CRITICAL), " +
+            "summary (string), indicators (array of key findings/components), " +
+            "recommendedBot (string), nextSteps (array of actionable coding or app-building steps)."
         val userPrompt = "Workspace Channel: $threadTitle\nTarget Snippet / Context:\n$targetSnippet"
 
         val messages = JSONArray()
@@ -459,7 +459,7 @@ class OpenAiCompatibleService(
                 riskLevel = json.optString("riskLevel", "MEDIUM").uppercase(),
                 summary = json.optString("summary", "Analysis completed."),
                 indicators = indicators,
-                recommendedBot = json.optString("recommendedBot", "Grok Bot"),
+                recommendedBot = json.optString("recommendedBot", "Assistant"),
                 nextSteps = nextSteps
             )
         }

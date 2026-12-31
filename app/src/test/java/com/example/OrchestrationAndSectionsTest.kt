@@ -49,35 +49,35 @@ class OrchestrationAndSectionsTest {
 
     @Test
     fun resolveBotSection_respectsExplicitOverrideAndValidatesCustomSections() {
-        val customSections = setOf("Android Crackmes")
+        val customSections = setOf("Design Studio")
         val explicitBuiltIn = sampleBot(
             id = "b1",
-            title = "SmaliHelper",
-            role = "Smali",
-            assignedSection = WorkspaceSections.CLEAN_ROOM
+            title = "SpecWriter",
+            role = "Specs",
+            assignedSection = WorkspaceSections.APP_BUILDING
         )
         assertEquals(
-            WorkspaceSections.CLEAN_ROOM,
+            WorkspaceSections.APP_BUILDING,
             resolveBotSection(explicitBuiltIn, customSections)
         )
 
         val explicitCustom = sampleBot(
             id = "b2",
-            title = "Patcher",
+            title = "UICrafter",
             role = "Custom",
-            assignedSection = "Android Crackmes"
+            assignedSection = "Design Studio"
         )
-        assertEquals("Android Crackmes", resolveBotSection(explicitCustom, customSections))
+        assertEquals("Design Studio", resolveBotSection(explicitCustom, customSections))
 
         // If custom section was deleted, fall back cleanly to heuristic/unassigned
         val deletedCustomFallback = sampleBot(
             id = "b3",
-            title = "HexProbe",
-            role = "APK & ELF Analyzer",
+            title = "CodePro",
+            role = "Kotlin & API Engineer",
             assignedSection = "Deleted Section"
         )
         assertEquals(
-            WorkspaceSections.REVERSE_ENGINEERING,
+            WorkspaceSections.CODING,
             resolveBotSection(deletedCustomFallback, customSections)
         )
     }
@@ -85,8 +85,8 @@ class OrchestrationAndSectionsTest {
     @Test
     fun preferencesRepository_encodesAndDecodesSectionAssignmentsRoundTrip() {
         val input = linkedMapOf(
-            "reverse-engineering" to "Reverse Engineering",
-            "bot-123" to "Malware Triage",
+            "app-studio" to WorkspaceSections.APP_BUILDING,
+            "bot-123" to "Design Studio",
             "pr-reviewer" to "Unassigned"
         )
         val encoded = PreferencesRepository.encodeAssignments(input)
@@ -98,31 +98,31 @@ class OrchestrationAndSectionsTest {
     @Test
     fun agentToolProtocol_extractsDelegateToBotAndBuildsSectionAwarePrompt() {
         val raw = """
-            Let me delegate DEX string inspection to Smali.
-            <tool_call>{"tool":"delegate_to_bot","args":{"bot":"Smali","task":"Inspect apk/classes.dex strings","sharedFile":"apk_report.txt"}}</tool_call>
+            Let me delegate UI review to Composer.
+            <tool_call>{"tool":"delegate_to_bot","args":{"bot":"Composer","task":"Review MainScreen layout","sharedFile":"design_notes.txt"}}</tool_call>
         """.trimIndent()
 
         val call = AgentToolProtocol.extractToolCall(raw)
         assertNotNull(call)
         assertEquals("delegate_to_bot", call!!.tool)
-        assertEquals("Smali", call.args["bot"])
-        assertEquals("Inspect apk/classes.dex strings", call.args["task"])
-        assertEquals("apk_report.txt", call.args["sharedFile"])
-        assertEquals("Delegating to Smali…", AgentToolProtocol.describeToolStart(call))
+        assertEquals("Composer", call.args["bot"])
+        assertEquals("Review MainScreen layout", call.args["task"])
+        assertEquals("design_notes.txt", call.args["sharedFile"])
+        assertEquals("Delegating to Composer…", AgentToolProtocol.describeToolStart(call))
 
         val prompt = AgentToolProtocol.buildAugmentedSystemInstruction(
-            baseInstruction = "You are Lead RE.",
-            botTitle = "Lead RE",
+            baseInstruction = "You are Lead Builder.",
+            botTitle = "Lead Builder",
             memories = emptyList(),
-            workspaceListing = "apk/classes.dex",
+            workspaceListing = "app/MainScreen.kt",
             existingBots = listOf(
-                sampleBot("smali", "Smali", "Bytecode", assignedSection = "Native Lab")
+                sampleBot("composer", "Composer", "UI Design", assignedSection = "Design Studio")
             ),
             allowSpawningAndHelpers = true,
-            customSections = setOf("Native Lab")
+            customSections = setOf("Design Studio")
         )
         assertTrue(prompt.contains("delegate_to_bot"))
-        assertTrue(prompt.contains("section=Native Lab"))
+        assertTrue(prompt.contains("section=Design Studio"))
         assertTrue(prompt.contains("spawn_bot: args {name, role?, section?, instruction, initialMessage?}"))
     }
 
@@ -148,19 +148,19 @@ class OrchestrationAndSectionsTest {
             type = EndpointType.OPENAI_COMPATIBLE,
             modelName = "qwen2.5-coder:7b"
         )
-        val customSections = setOf("Native Lab")
+        val customSections = setOf("App Studio")
         val workflows = mapOf(
-            "Native Lab" to SectionWorkflow(
-                sectionName = "Native Lab",
-                description = "JNI analysis",
-                workflowInstruction = "Verify ELF headers first.",
+            "App Studio" to SectionWorkflow(
+                sectionName = "App Studio",
+                description = "Compose UI & architecture",
+                workflowInstruction = "Verify accessibility and state hoisting first.",
                 defaultEndpointId = localOllama.id
             )
         )
         val endpoints = listOf(groq, localOllama)
 
         // 1. Explicit bot OpenAI profile override beats section route and global default
-        val overriddenBot = sampleBot("b1", "Patcher", "Custom", assignedSection = "Native Lab")
+        val overriddenBot = sampleBot("b1", "Builder", "Custom", assignedSection = "App Studio")
             .copy(assignedEndpointId = groq.id)
         val resolvedOverride = resolveBotEngine(
             thread = overriddenBot,
@@ -175,7 +175,7 @@ class OrchestrationAndSectionsTest {
         assertTrue(resolvedOverride.isCustomOpenAi)
 
         // 2. Explicit Gemini tier override beats section OpenAI route
-        val geminiOverrideBot = sampleBot("b2", "Auditor", "Custom", assignedSection = "Native Lab")
+        val geminiOverrideBot = sampleBot("b2", "Reviewer", "Custom", assignedSection = "App Studio")
             .copy(assignedEndpointId = "${GEMINI_OVERRIDE_PREFIX}${GeminiModelTier.FLASH_LITE_FAST.name}")
         val resolvedGemini = resolveBotEngine(
             thread = geminiOverrideBot,
@@ -190,7 +190,7 @@ class OrchestrationAndSectionsTest {
         assertEquals(GeminiModelTier.FLASH_LITE_FAST, resolvedGemini.geminiTier)
 
         // 3. No bot override -> inherits section workflow route
-        val sectionBot = sampleBot("b3", "SoTracer", "Custom", assignedSection = "Native Lab")
+        val sectionBot = sampleBot("b3", "UiDesigner", "Custom", assignedSection = "App Studio")
         val resolvedSection = resolveBotEngine(
             thread = sectionBot,
             endpoints = endpoints,
@@ -203,7 +203,7 @@ class OrchestrationAndSectionsTest {
         assertEquals("ep-ollama", resolvedSection.openAiEndpoint?.id)
 
         // 4. Deleted bot override falls back to section route
-        val staleOverrideBot = sampleBot("b4", "Stale", "Custom", assignedSection = "Native Lab")
+        val staleOverrideBot = sampleBot("b4", "Stale", "Custom", assignedSection = "App Studio")
             .copy(assignedEndpointId = "ep-deleted")
         val resolvedStaleFallback = resolveBotEngine(
             thread = staleOverrideBot,
@@ -234,15 +234,15 @@ class OrchestrationAndSectionsTest {
     @Test
     fun preferencesRepository_encodesAndDecodesSectionWorkflowsRoundTrip() {
         val input = linkedMapOf(
-            "Native Lab" to SectionWorkflow(
-                sectionName = "Native Lab",
-                description = "SO unpacking & JNI tracing",
-                workflowInstruction = "Always log exported symbols to /shared.",
+            "Design Studio" to SectionWorkflow(
+                sectionName = "Design Studio",
+                description = "UI review and prototyping",
+                workflowInstruction = "Always log component notes to /shared.",
                 defaultEndpointId = "ep-ollama"
             ),
-            "Clean-room" to SectionWorkflow(
-                sectionName = "Clean-room",
-                description = "Spec writing only",
+            "Writing" to SectionWorkflow(
+                sectionName = "Writing",
+                description = "Docs and release notes",
                 workflowInstruction = "",
                 defaultEndpointId = null
             )
@@ -257,20 +257,20 @@ class OrchestrationAndSectionsTest {
     fun agentToolProtocol_injectsSectionWorkflowDirectiveWhenProvided() {
         val prompt = AgentToolProtocol.buildAugmentedSystemInstruction(
             baseInstruction = "Base prompt.",
-            botTitle = "SoTracer",
+            botTitle = "Builder",
             memories = emptyList(),
-            workspaceListing = "lib/arm64-v8a/libnative.so",
+            workspaceListing = "src/MainScreen.kt",
             existingBots = emptyList(),
             allowSpawningAndHelpers = false,
-            customSections = setOf("Native Lab"),
+            customSections = setOf("Design Studio"),
             sectionWorkflow = SectionWorkflow(
-                sectionName = "Native Lab",
-                description = "Inspect ELF and JNI registrations",
-                workflowInstruction = "Check RegisterNatives offsets before summarizing."
+                sectionName = "Design Studio",
+                description = "Compose UI and accessibility checks",
+                workflowInstruction = "Verify 48dp touch targets before summarizing."
             )
         )
-        assertTrue(prompt.contains("Native Lab"))
-        assertTrue(prompt.contains("Inspect ELF and JNI registrations"))
-        assertTrue(prompt.contains("Check RegisterNatives offsets before summarizing."))
+        assertTrue(prompt.contains("Design Studio"))
+        assertTrue(prompt.contains("Compose UI and accessibility checks"))
+        assertTrue(prompt.contains("Verify 48dp touch targets before summarizing."))
     }
 }

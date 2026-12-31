@@ -26,7 +26,6 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Extension
@@ -316,7 +315,7 @@ fun BotProfileSheet(
 
                     Spacer(modifier = Modifier.height(22.dp))
 
-                    // Primary Group: Library + Hex + Decompiler + Computer
+                    // Primary Group: Library + Scripts + Computer
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -339,28 +338,14 @@ fun BotProfileSheet(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
                             ProfileRowItem(
-                                icon = Icons.Outlined.DataObject,
-                                label = "Hex Editor",
-                                trailingValue = "Bytecode",
-                                onClick = {
-                                    onDismiss()
-                                    onOpenComputer(DesktopApp.HEX_EDITOR, false)
-                                },
-                                modifier = Modifier.testTag("profile_row_hex_editor")
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                            ProfileRowItem(
                                 icon = Icons.Outlined.Code,
-                                label = "Decompiler",
-                                trailingValue = "Pseudo-Code",
+                                label = "Scripts",
+                                trailingValue = "Python & Bash",
                                 onClick = {
                                     onDismiss()
-                                    onOpenComputer(DesktopApp.DECOMPILER, false)
+                                    onOpenComputer(DesktopApp.SCRIPT_CONSOLE, false)
                                 },
-                                modifier = Modifier.testTag("profile_row_decompiler")
+                                modifier = Modifier.testTag("profile_row_scripts")
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,

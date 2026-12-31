@@ -23,6 +23,9 @@ interface WorkspaceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertThread(thread: BotThreadEntity)
 
+    @Query("DELETE FROM bot_threads WHERE id = :threadId")
+    suspend fun deleteThreadById(threadId: String)
+
     @Query("UPDATE bot_threads SET lastPreview = :preview, timestampLabel = :timestampLabel WHERE id = :threadId")
     suspend fun updateThreadPreview(threadId: String, preview: String, timestampLabel: String)
 

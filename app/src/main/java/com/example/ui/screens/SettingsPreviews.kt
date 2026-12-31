@@ -13,14 +13,14 @@ import com.example.ui.theme.BinnyLabTheme
 import com.example.ui.viewmodel.EndpointFormState
 
 private val previewBot = BotThread(
-    id = "preview-smali",
-    title = "Smali Analyst",
-    roleLabel = "Bytecode Specialist",
+    id = "preview-architect",
+    title = "Code Architect",
+    roleLabel = "Kotlin Specialist",
     avatarShape = BotAvatarShape.CIRCLE,
     accentHex = 0xFF3B82F6,
     isFeatured = true,
     isGroup = false,
-    systemInstruction = "Inspect DEX methods and summarize control flow concisely.",
+    systemInstruction = "Design clean Kotlin and Jetpack Compose architectures concisely.",
     timestampLabel = "12:00",
     lastPreview = "Ready",
     sortOrder = 0
@@ -55,7 +55,7 @@ private fun SettingsScreenPreview() {
             activeEngineLabel = GeminiModelTier.HYDROGEN_BALANCED.displayName,
             activeEngineSource = EngineSource.GLOBAL_DEFAULT,
             endpoints = previewEndpoints,
-            customSections = setOf("Malware Lab"),
+            customSections = setOf("Design Studio"),
             sectionWorkflows = emptyMap(),
             botEndpointAssignments = emptyMap(),
             hapticsEnabled = true,

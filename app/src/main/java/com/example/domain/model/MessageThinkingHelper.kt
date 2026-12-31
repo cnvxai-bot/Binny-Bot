@@ -17,44 +17,61 @@ data class ParsedModelReply(
     val isInsideUnclosedThink: Boolean = false
 )
 
+/**
+ * Single-pass index-based extractor for <think>...</think> reasoning blocks.
+ * Fast-paths straight to a single indexOf when no think tag is present.
+ */
 object MessageThinkingHelper {
-    private val CLOSED_THINK_REGEX = Regex(
-        pattern = "<think>(.*?)</think>",
-        options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-    )
-    private val OPEN_THINK_REGEX = Regex(
-        pattern = "<think>(.*)$",
-        options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-    )
+    private const val OPEN_TAG = "<think>"
+    private const val CLOSE_TAG = "</think>"
 
     fun extractThinkingFromRaw(raw: String): ParsedModelReply {
         if (raw.isEmpty()) {
             return ParsedModelReply(visibleContent = "", thinkingText = null)
         }
-        val thoughts = mutableListOf<String>()
-        var withoutClosed = CLOSED_THINK_REGEX.replace(raw) { match ->
-            val block = match.groupValues.getOrNull(1)?.trim().orEmpty()
-            if (block.isNotEmpty()) {
-                thoughts.add(block)
-            }
-            ""
+        val firstOpen = raw.indexOf(OPEN_TAG, ignoreCase = true)
+        if (firstOpen < 0) {
+            return ParsedModelReply(visibleContent = raw.trim(), thinkingText = null)
         }
 
+        val visible = StringBuilder(raw.length)
+        var thoughts: MutableList<String>? = null
         var insideUnclosed = false
-        val openMatch = OPEN_THINK_REGEX.find(withoutClosed)
-        if (openMatch != null) {
-            insideUnclosed = true
-            val partialThought = openMatch.groupValues.getOrNull(1)?.trim().orEmpty()
-            if (partialThought.isNotEmpty()) {
-                thoughts.add(partialThought)
+        var cursor = 0
+        var openIdx = firstOpen
+
+        while (openIdx >= 0) {
+            if (openIdx > cursor) {
+                visible.append(raw, cursor, openIdx)
             }
-            withoutClosed = withoutClosed.removeRange(openMatch.range)
+            val contentStart = openIdx + OPEN_TAG.length
+            val closeIdx = raw.indexOf(CLOSE_TAG, contentStart, ignoreCase = true)
+            if (closeIdx < 0) {
+                insideUnclosed = true
+                val partialThought = raw.substring(contentStart).trim()
+                if (partialThought.isNotEmpty()) {
+                    val list = thoughts ?: ArrayList<String>(1).also { thoughts = it }
+                    list.add(partialThought)
+                }
+                cursor = raw.length
+                break
+            }
+            val block = raw.substring(contentStart, closeIdx).trim()
+            if (block.isNotEmpty()) {
+                val list = thoughts ?: ArrayList<String>(1).also { thoughts = it }
+                list.add(block)
+            }
+            cursor = closeIdx + CLOSE_TAG.length
+            openIdx = raw.indexOf(OPEN_TAG, cursor, ignoreCase = true)
         }
 
-        val visible = withoutClosed.trim()
-        val combinedThinking = thoughts.joinToString("\n\n").trim().takeIf { it.isNotEmpty() }
+        if (cursor < raw.length) {
+            visible.append(raw, cursor, raw.length)
+        }
+
+        val combinedThinking = thoughts?.joinToString("\n\n")?.trim()?.takeIf { it.isNotEmpty() }
         return ParsedModelReply(
-            visibleContent = visible,
+            visibleContent = visible.toString().trim(),
             thinkingText = combinedThinking,
             isInsideUnclosedThink = insideUnclosed
         )

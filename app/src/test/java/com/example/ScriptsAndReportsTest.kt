@@ -90,16 +90,16 @@ class ScriptsAndReportsTest {
     @Test
     fun reportExporter_formatsMarkdownAndJson() {
         val thread = BotThread(
-            id = "rev-1",
-            title = "Smali Analyst",
-            roleLabel = "Bytecode Specialist",
+            id = "arch-1",
+            title = "Code Architect",
+            roleLabel = "Kotlin Specialist",
             avatarShape = BotAvatarShape.CIRCLE,
             accentHex = 0xFF3B82F6,
             isFeatured = false,
             isGroup = false,
-            systemInstruction = "Analyze Smali",
+            systemInstruction = "Design Kotlin apps",
             timestampLabel = "12:00",
-            lastPreview = "Found check",
+            lastPreview = "Ready to build",
             sortOrder = 0
         )
         val messages = listOf(
@@ -109,7 +109,7 @@ class ScriptsAndReportsTest {
                 senderType = MessageSenderType.USER,
                 senderName = "You",
                 accentHex = 0xFF35353D,
-                content = "Check login"
+                content = "Build login screen"
             ),
             ChatMessage(
                 id = 2L,
@@ -118,7 +118,7 @@ class ScriptsAndReportsTest {
                 senderName = thread.title,
                 accentHex = thread.accentHex,
                 content = "Verified token check.",
-                actionLabel = MessageThinkingHelper.encodeThinkingAction("Inspected invoke-virtual")
+                actionLabel = MessageThinkingHelper.encodeThinkingAction("Checked state flow")
             )
         )
         val memories = listOf(
@@ -126,11 +126,11 @@ class ScriptsAndReportsTest {
         )
 
         val mdPath = ThreadReportExporter.buildFileName(thread.title, ReportFormat.MARKDOWN, 1_700_000_000_000L)
-        assertTrue(mdPath.startsWith("reports/smali-analyst-"))
+        assertTrue(mdPath.startsWith("reports/code-architect-"))
         assertTrue(mdPath.endsWith(".md"))
 
         val md = ThreadReportExporter.formatMarkdown(thread, "Gemini Pro", messages, memories, 1_700_000_000_000L)
-        assertTrue(md.contains("# BinnyLab Session Report — Smali Analyst"))
+        assertTrue(md.contains("# BinnyLab Session Report — Code Architect"))
         assertTrue(md.contains("<details><summary>Model Thinking</summary>"))
         assertTrue(md.contains("Token Check"))
 
@@ -144,27 +144,27 @@ class ScriptsAndReportsTest {
         val templates = listOf(
             CustomSlashTemplate(
                 id = "t1",
-                command = "SSL Pinning",
-                title = "SSL Audit",
-                description = "Check OkHttp pinning",
-                promptTemplate = "Inspect CertificatePinner usages."
+                command = "UI Review",
+                title = "UI Audit",
+                description = "Check Compose accessibility",
+                promptTemplate = "Inspect touch targets and contrast."
             )
         )
         val encoded = PreferencesRepository.encodeCustomTemplates(templates)
         val decoded = PreferencesRepository.decodeCustomTemplates(encoded)
         assertEquals(1, decoded.size)
-        assertEquals("/ssl-pinning", decoded.first().command)
+        assertEquals("/ui-review", decoded.first().command)
 
         val skills = listOf(
-            BotMemory(threadId = "b1", key = "Dex Triage", value = "skills/dex-triage.md", category = "skill")
+            BotMemory(threadId = "b1", key = "Compose Layout", value = "skills/compose-layout.md", category = "skill")
         )
         val matches = ChatCollaborationHelper.matchSlashCommands(
             query = "",
             customTemplates = decoded,
             botSkills = skills
         )
-        assertTrue(matches.any { it.command == "/ssl-pinning" && it.isCustom })
-        assertTrue(matches.any { it.command == "/skill:dex-triage" && it.isSkill })
+        assertTrue(matches.any { it.command == "/ui-review" && it.isCustom })
+        assertTrue(matches.any { it.command == "/skill:compose-layout" && it.isSkill })
     }
 
     @Test
@@ -186,8 +186,8 @@ class ScriptsAndReportsTest {
             assertTrue("Template ${template.id} produced blank output", result.output.isNotBlank())
         }
         assertTrue(
-            workspace.readFileText("console-bot", "scripts/audit_log.txt", FileScope.BOT)
-                .contains("audit complete")
+            workspace.readFileText("console-bot", "scripts/check_log.txt", FileScope.BOT)
+                .contains("check complete")
         )
     }
 }

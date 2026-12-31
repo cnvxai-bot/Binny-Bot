@@ -76,7 +76,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.apk.ApkInspectorService
 import com.example.domain.model.BotMemory
 import com.example.domain.model.FileScope
 import com.example.domain.model.ToolExecutionLog
@@ -89,8 +88,6 @@ enum class DesktopApp(val label: String) {
     SCRIPT_CONSOLE("Scripts"),
     BROWSER("Browser"),
     FILES("Files"),
-    HEX_EDITOR("Hex Editor"),
-    DECOMPILER("Decompiler"),
     MEMORY("Memory")
 }
 
@@ -674,8 +671,6 @@ internal fun DesktopFilesContent(
     onCloseFile: () -> Unit,
     onSaveFile: (String, String) -> Unit,
     onDeleteFile: (String) -> Unit,
-    onOpenInHex: (String, FileScope) -> Unit,
-    onOpenInDecompiler: (String) -> Unit,
     onRunInScriptConsole: (String, String) -> Unit = { _, _ -> }
 ) {
     var creatingNew by remember { mutableStateOf(false) }
@@ -698,8 +693,6 @@ internal fun DesktopFilesContent(
                 onDeleteFile(path)
                 creatingNew = false
             },
-            onOpenInHex = onOpenInHex,
-            onOpenInDecompiler = onOpenInDecompiler,
             onRunInScriptConsole = onRunInScriptConsole
         )
         return
@@ -774,20 +767,10 @@ internal fun DesktopFilesContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (entry.isDirectory) "Folder" else ApkInspectorService.formatByteSize(entry.sizeBytes),
+                                    text = if (entry.isDirectory) "Folder" else formatFileByteSize(entry.sizeBytes),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                            if (!entry.isDirectory) {
-                                IconButton(onClick = { onOpenInHex(entry.relativePath, entry.scope) }) {
-                                    Icon(
-                                        Icons.Outlined.DataObject,
-                                        contentDescription = "Open in Hex Editor",
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
                             }
                             IconButton(onClick = { onDeleteFile(entry.relativePath) }) {
                                 Icon(
@@ -926,3 +909,12 @@ internal fun DesktopMemoryContent(
         }
     }
 }
+
+private fun formatFileByteSize(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(java.util.Locale.US, "%.1f MB", mb)
+}
+

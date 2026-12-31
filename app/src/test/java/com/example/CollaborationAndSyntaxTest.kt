@@ -30,16 +30,16 @@ class CollaborationAndSyntaxTest {
     )
 
     private val team = listOf(
-        bot("b1", "PatchLab", "Binary Patcher"),
-        bot("b2", "Dex Hunter", "Smali & DEX"),
-        bot("b3", "NetProbe", "Traffic Analyst")
+        bot("b1", "CodeLab", "Kotlin Engineer"),
+        bot("b2", "UI Builder", "Compose Designer"),
+        bot("b3", "NetProbe", "API Specialist")
     )
 
     @Test
     fun findActiveMentionQuery_detectsTrailingAtTokenOnly() {
         assertEquals("", ChatCollaborationHelper.findActiveMentionQuery("@"))
-        assertEquals("dex", ChatCollaborationHelper.findActiveMentionQuery("Check @dex"))
-        assertNull(ChatCollaborationHelper.findActiveMentionQuery("Check @dex done"))
+        assertEquals("ui", ChatCollaborationHelper.findActiveMentionQuery("Check @ui"))
+        assertNull(ChatCollaborationHelper.findActiveMentionQuery("Check @ui done"))
         assertNull(ChatCollaborationHelper.findActiveMentionQuery("email@domain.com"))
         assertNull(ChatCollaborationHelper.findActiveMentionQuery("no mention here"))
     }
@@ -47,37 +47,37 @@ class CollaborationAndSyntaxTest {
     @Test
     fun replaceActiveMentionToken_insertsUnderscoreHandle() {
         assertEquals(
-            "@Dex_Hunter ",
-            ChatCollaborationHelper.replaceActiveMentionToken("@dex", "Dex Hunter")
+            "@UI_Builder ",
+            ChatCollaborationHelper.replaceActiveMentionToken("@ui", "UI Builder")
         )
         assertEquals(
-            "Please ask @PatchLab ",
-            ChatCollaborationHelper.replaceActiveMentionToken("Please ask @pat", "PatchLab")
+            "Please ask @CodeLab ",
+            ChatCollaborationHelper.replaceActiveMentionToken("Please ask @cod", "CodeLab")
         )
     }
 
     @Test
     fun parseLeadingMention_routesByHandleOrSpacedTitle_andSkipsSelf() {
         val exactSpaced = ChatCollaborationHelper.parseLeadingMention(
-            rawText = "@Dex Hunter trace onCreate",
+            rawText = "@UI Builder design task card",
             threads = team,
             currentThreadId = "b1"
         )
         assertNotNull(exactSpaced)
         assertEquals("b2", exactSpaced?.targetBot?.id)
-        assertEquals("trace onCreate", exactSpaced?.messageBody)
+        assertEquals("design task card", exactSpaced?.messageBody)
 
         val handleMatch = ChatCollaborationHelper.parseLeadingMention(
-            rawText = "@dex_hunter: check crypto",
+            rawText = "@ui_builder: check spacing",
             threads = team,
             currentThreadId = "b1"
         )
         assertNotNull(handleMatch)
         assertEquals("b2", handleMatch?.targetBot?.id)
-        assertEquals("check crypto", handleMatch?.messageBody)
+        assertEquals("check spacing", handleMatch?.messageBody)
 
         val selfMention = ChatCollaborationHelper.parseLeadingMention(
-            rawText = "@PatchLab self check",
+            rawText = "@CodeLab self check",
             threads = team,
             currentThreadId = "b1"
         )
@@ -86,15 +86,15 @@ class CollaborationAndSyntaxTest {
 
     @Test
     fun slashCommands_matchAndClassifyActions() {
-        assertEquals("fr", ChatCollaborationHelper.findActiveSlashQuery("/fr"))
-        assertNull(ChatCollaborationHelper.findActiveSlashQuery("/frida done"))
+        assertEquals("re", ChatCollaborationHelper.findActiveSlashQuery("/re"))
+        assertNull(ChatCollaborationHelper.findActiveSlashQuery("/review done"))
         assertNull(ChatCollaborationHelper.findActiveSlashQuery("not a command"))
 
-        val frida = ChatCollaborationHelper.matchSlashCommands("frida")
-        assertTrue(frida.any { it.command == "/frida" })
+        val build = ChatCollaborationHelper.matchSlashCommands("build")
+        assertTrue(build.any { it.command == "/build" })
 
-        val triage = ChatCollaborationHelper.findExactSlashCommand("/triage")
-        assertEquals(SlashCommandAction.RUN_TRIAGE, triage?.action)
+        val review = ChatCollaborationHelper.findExactSlashCommand("/review")
+        assertEquals(SlashCommandAction.RUN_TRIAGE, review?.action)
         val desktop = ChatCollaborationHelper.findExactSlashCommand("/desktop")
         assertEquals(SlashCommandAction.OPEN_DESKTOP, desktop?.action)
     }
@@ -102,23 +102,23 @@ class CollaborationAndSyntaxTest {
     @Test
     fun buildForwardPrompt_includesSourceAndOptionalNote() {
         val prompt = ChatCollaborationHelper.buildForwardPrompt(
-            sourceBotName = "Dex Hunter",
-            originalContent = "Found AES key setup in Foo.kt",
-            note = "Double check IV reuse"
+            sourceBotName = "UI Builder",
+            originalContent = "Refactored TaskCard composable in Main.kt",
+            note = "Double check accessibility touch target"
         )
-        assertTrue(prompt.contains("Dex Hunter"))
-        assertTrue(prompt.contains("Found AES key setup in Foo.kt"))
-        assertTrue(prompt.contains("Double check IV reuse"))
+        assertTrue(prompt.contains("UI Builder"))
+        assertTrue(prompt.contains("Refactored TaskCard composable in Main.kt"))
+        assertTrue(prompt.contains("Double check accessibility touch target"))
     }
 
     @Test
     fun syntaxHighlighter_detectsLanguagesAndPreservesExactText() {
         assertEquals(CodeLanguage.KOTLIN, SyntaxHighlighter.detectLanguage("app/Main.kt"))
-        assertEquals(CodeLanguage.SMALI, SyntaxHighlighter.detectLanguage("classes/Foo.smali"))
+        assertEquals(CodeLanguage.JAVA, SyntaxHighlighter.detectLanguage("src/App.java"))
         assertEquals(CodeLanguage.JSON, SyntaxHighlighter.detectLanguage("config.json"))
         assertEquals(CodeLanguage.XML, SyntaxHighlighter.detectLanguage("AndroidManifest.xml"))
         assertEquals(CodeLanguage.SHELL, SyntaxHighlighter.detectLanguage("run.sh"))
-        assertEquals(CodeLanguage.PYTHON, SyntaxHighlighter.detectLanguage("hook.py"))
+        assertEquals(CodeLanguage.PYTHON, SyntaxHighlighter.detectLanguage("app.py"))
 
         val kotlinSample = """
             // Sample check
@@ -131,15 +131,22 @@ class CollaborationAndSyntaxTest {
         assertEquals(kotlinSample, highlighted.text)
         assertTrue(highlighted.spanStyles.isNotEmpty())
 
-        val smaliSample = """
-            .method public static check(Ljava/lang/String;)Z
-                .registers 2
-                const/4 v0, 0x1
-                return v0
-            .end method
+        val pythonSample = """
+            # Build helper
+            def greet(name):
+                return f"Hello, {name}"
         """.trimIndent()
-        val smaliHighlighted = SyntaxHighlighter.highlight(smaliSample, CodeLanguage.SMALI, SyntaxPalette.Dark)
-        assertEquals(smaliSample, smaliHighlighted.text)
-        assertTrue(smaliHighlighted.spanStyles.isNotEmpty())
+        val pythonHighlighted = SyntaxHighlighter.highlight(pythonSample, CodeLanguage.PYTHON, SyntaxPalette.Dark)
+        assertEquals(pythonSample, pythonHighlighted.text)
+        assertTrue(pythonHighlighted.spanStyles.isNotEmpty())
+    }
+
+    @Test
+    fun syntaxHighlighter_avoidsKeywordSpansInsideCommentsAndStrings() {
+        val snippet = """// fun val class inside comment"""
+        val highlighted = SyntaxHighlighter.highlight(snippet, CodeLanguage.KOTLIN, SyntaxPalette.Dark)
+        assertEquals(1, highlighted.spanStyles.size)
+        assertEquals(0, highlighted.spanStyles.first().start)
+        assertEquals(snippet.length, highlighted.spanStyles.first().end)
     }
 }

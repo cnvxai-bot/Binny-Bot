@@ -92,58 +92,58 @@ abstract class WorkspaceDatabase : RoomDatabase() {
 object WorkspaceSeedData {
     fun initialThreads(): List<BotThreadEntity> = listOf(
         BotThreadEntity(
-            id = "grok-bot",
-            title = "Grok Bot",
-            roleLabel = "Principal RE Assistant",
+            id = "assistant",
+            title = "Assistant",
+            roleLabel = "General AI Assistant",
             avatarShape = BotAvatarShape.CIRCLE.name,
             accentHex = 0xFFFF3B4E,
             isFeatured = true,
             isGroup = false,
-            systemInstruction = "You are Grok Bot, a principal reverse engineering AI assistant inside BinnyLab. " +
-                "Help engineers analyze ELF/APK/Mach-O binaries, decompiled pseudocode, obfuscated strings, and CLI tooling. " +
-                "Respond concisely with crisp technical clarity, monospace snippets when appropriate, and actionable next steps.",
+            systemInstruction = "You are Assistant, a versatile AI companion inside BinnyLab. " +
+                "Help with everyday questions, brainstorming, writing, coding, and planning apps. " +
+                "Respond clearly and concisely with code snippets and practical next steps when helpful.",
             timestampLabel = "Today",
-            lastPreview = "Drop a binary, APK, or disassembly snippet to begin.",
+            lastPreview = "Ask a question, share code, or plan an app.",
             sortOrder = 0
         ),
         BotThreadEntity(
             id = "chief",
             title = "Chief",
-            roleLabel = "Crew Orchestrator",
+            roleLabel = "Project Orchestrator",
             avatarShape = BotAvatarShape.ROUNDED_SQUARE.name,
             accentHex = 0xFFFF7A1A,
             isFeatured = false,
             isGroup = false,
-            systemInstruction = "You are Chief, a world-class reverse engineering lead and specialist crew orchestrator. " +
-                "Break complex analysis goals into structured phases across static analysis, Smali inspection, and dynamic instrumentation.",
+            systemInstruction = "You are Chief, a pragmatic technical lead and specialist crew orchestrator. " +
+                "Break complex app-building and coding goals into structured phases across architecture, implementation, UI polish, and testing.",
             timestampLabel = "Saturday",
-            lastPreview = "You are a highly skilled world…",
+            lastPreview = "Tell me what you want to build next.",
             sortOrder = 1
         ),
         BotThreadEntity(
-            id = "smali",
-            title = "smali/bytecode-parser",
-            roleLabel = "DEX & CFG Analyst",
+            id = "code-architect",
+            title = "Code Architect",
+            roleLabel = "Kotlin & Multi-Stack Engineer",
             avatarShape = BotAvatarShape.CLOUD.name,
             accentHex = 0xFF0A84FF,
             isFeatured = false,
             isGroup = false,
-            systemInstruction = "You are smali/bytecode-parser, a specialist in Dalvik/ART DEX bytecode, Smali opcodes, " +
-                "register tracking (v0, p0), control-flow graph recovery, and safe method patching.",
+            systemInstruction = "You are Code Architect, a senior software engineer fluent in Kotlin, Jetpack Compose, Python, TypeScript, and SQL. " +
+                "Design clean architectures, write modular production-ready code, and explain trade-offs clearly.",
             timestampLabel = "Sunday",
-            lastPreview = "Hit those three and I’ll start p…",
+            lastPreview = "Share a feature spec or snippet to build.",
             sortOrder = 2
         ),
         BotThreadEntity(
-            id = "code-to-prompt",
-            title = "code-to-prompt bot",
-            roleLabel = "Prompt Synthesizer",
+            id = "prompt-builder",
+            title = "Prompt Builder",
+            roleLabel = "Spec & Prompt Synthesizer",
             avatarShape = BotAvatarShape.DROPLET.name,
             accentHex = 0xFF10B981,
             isFeatured = false,
             isGroup = false,
-            systemInstruction = "You are code-to-prompt bot. Convert raw decompiled code, Smali blocks, or stack traces " +
-                "into clean, reproducible audit prompts, threat hypotheses, and structured security checklists.",
+            systemInstruction = "You are Prompt Builder. Turn rough ideas, notes, or code snippets " +
+                "into structured app specs, user stories, implementation checklists, and crisp prompts.",
             timestampLabel = "10:17",
             lastPreview = "No messages yet",
             sortOrder = 3
@@ -151,13 +151,13 @@ object WorkspaceSeedData {
         BotThreadEntity(
             id = "pr-reviewer",
             title = "PR-Reviewer",
-            roleLabel = "Diff & Security Auditor",
+            roleLabel = "Code Quality Reviewer",
             avatarShape = BotAvatarShape.BLOB.name,
             accentHex = 0xFF8E94A0,
             isFeatured = false,
             isGroup = false,
-            systemInstruction = "You are PR-Reviewer, a meticulous security and architecture code reviewer. " +
-                "Audit diffs, patches, and decompiled hooks for race conditions, IPC flaws, and subtle regressions.",
+            systemInstruction = "You are PR-Reviewer, a meticulous code and architecture reviewer. " +
+                "Review diffs, pull requests, and designs for readability, edge cases, performance bottlenecks, and subtle regressions.",
             timestampLabel = "Dec 7",
             lastPreview = "No messages yet",
             sortOrder = 4
@@ -165,30 +165,29 @@ object WorkspaceSeedData {
         BotThreadEntity(
             id = "testbot",
             title = "testbot",
-            roleLabel = "Verification & Fuzzing",
+            roleLabel = "Testing & QA Specialist",
             avatarShape = BotAvatarShape.BELL.name,
             accentHex = 0xFFF43F8E,
             isFeatured = false,
             isGroup = false,
-            systemInstruction = "You are testbot, an automated verification specialist. Write deterministic unit tests, " +
-                "Robolectric specs, Frida verification harnesses, and edge-case assertions for reverse-engineered behaviors.",
+            systemInstruction = "You are testbot, an automated testing specialist. Write deterministic unit tests, " +
+                "Robolectric specs, integration checks, and edge-case assertions for apps and libraries.",
             timestampLabel = "10:16",
             lastPreview = "No messages yet",
             sortOrder = 5
         ),
         BotThreadEntity(
-            id = "reverse-engineering",
-            title = "reverse-engineering",
-            roleLabel = "BINNY Specialist Crew (+4)",
+            id = "app-studio",
+            title = "app-studio",
+            roleLabel = "App Builder Crew (+4)",
             avatarShape = BotAvatarShape.GROUP_CLUSTER.name,
             accentHex = 0xFFFF3B4E,
             isFeatured = false,
             isGroup = true,
-            systemInstruction = "You coordinate the BINNY Reverse Engineering Specialist Crew (Grok Bot, Chief, " +
-                "smali/bytecode-parser, and code-to-prompt bot). When replying, synthesize insights cleanly and optionally " +
-                "attribute sections like [Chief], [Smali], or [Grok] when multi-domain analysis is helpful.",
+            systemInstruction = "You coordinate the App Builder Crew (Assistant, Chief, Code Architect, and Prompt Builder). " +
+                "When replying, synthesize ideas cleanly and optionally attribute sections like [Chief], [Code Architect], or [Assistant] when multi-perspective planning is helpful.",
             timestampLabel = "10:17",
-            lastPreview = "npm install -g freebuff",
+            lastPreview = "Ready to brainstorm, code, and build.",
             sortOrder = 6
         )
     )
@@ -197,11 +196,11 @@ object WorkspaceSeedData {
         val now = System.currentTimeMillis()
         return listOf(
             ChatMessageEntity(
-                threadId = "grok-bot",
+                threadId = "assistant",
                 senderType = MessageSenderType.BOT.name,
-                senderName = "Grok Bot",
+                senderName = "Assistant",
                 accentHex = 0xFFFF3B4E,
-                content = "Grok Bot ready via Gemini AI. Drop a binary signature, APK manifest, or disassembly snippet to begin.",
+                content = "Assistant ready via Gemini AI. Ask anything, paste code to refactor, or outline an app you want to build.",
                 isMonospace = false,
                 hasImageAttachment = false,
                 actionLabel = null,
@@ -212,40 +211,29 @@ object WorkspaceSeedData {
                 senderType = MessageSenderType.BOT.name,
                 senderName = "Chief",
                 accentHex = 0xFFFF7A1A,
-                content = "You are a highly skilled world-class reverse engineer. Coordinating specialist agents for static & dynamic triage.",
+                content = "Share your project goal and I’ll coordinate specs, architecture, coding, and testing across the crew.",
                 isMonospace = false,
                 hasImageAttachment = false,
                 actionLabel = null,
                 createdAt = now - 50_000L
             ),
             ChatMessageEntity(
-                threadId = "smali",
+                threadId = "code-architect",
                 senderType = MessageSenderType.BOT.name,
-                senderName = "smali/bytecode-parser",
+                senderName = "Code Architect",
                 accentHex = 0xFF0A84FF,
-                content = "Hit those three target methods and I’ll start patching the DEX control flow graph.",
+                content = "Bring a screen idea, API contract, or bug — we’ll design clean Kotlin, Compose, Python, or web code together.",
                 isMonospace = false,
                 hasImageAttachment = false,
                 actionLabel = null,
                 createdAt = now - 40_000L
             ),
             ChatMessageEntity(
-                threadId = "reverse-engineering",
-                senderType = MessageSenderType.USER.name,
-                senderName = "You",
-                accentHex = 0xFF35353D,
-                content = "npm install -g freebuff",
-                isMonospace = true,
-                hasImageAttachment = false,
-                actionLabel = null,
-                createdAt = now - 20_000L
-            ),
-            ChatMessageEntity(
-                threadId = "reverse-engineering",
+                threadId = "app-studio",
                 senderType = MessageSenderType.STATUS_CARD.name,
-                senderName = "Workspace Guard",
+                senderName = "Workspace Ready",
                 accentHex = 0xFFF59E0B,
-                content = "Gemini AI Crew is active via Firebase AI Logic. Configure & validate local analysis bridge endpoints in Settings.",
+                content = "Gemini AI Crew is active via Firebase AI Logic. Optionally configure & validate custom OpenAI-compatible or local API endpoints in Settings.",
                 isMonospace = false,
                 hasImageAttachment = false,
                 actionLabel = "Details",
@@ -256,9 +244,9 @@ object WorkspaceSeedData {
 
     fun initialEndpoints(): List<EndpointConfigEntity> = listOf(
         EndpointConfigEntity(
-            id = "local-frida-bridge",
-            name = "Local Frida / JADX Bridge",
-            baseUrl = "http://127.0.0.1:27042",
+            id = "local-dev-bridge",
+            name = "Local Dev API Bridge",
+            baseUrl = "http://127.0.0.1:8080",
             timeoutMs = 5_000,
             headerKey = "X-Binny-Token",
             isEnabled = false,
@@ -268,8 +256,8 @@ object WorkspaceSeedData {
             lastCheckedAt = null
         ),
         EndpointConfigEntity(
-            id = "symbol-server-https",
-            name = "Public Symbol & Advisory Check",
+            id = "public-health-https",
+            name = "Public Connectivity Check",
             baseUrl = "https://www.google.com",
             timeoutMs = 8_000,
             headerKey = "",

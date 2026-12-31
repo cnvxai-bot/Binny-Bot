@@ -46,11 +46,7 @@ fun WorkspaceScreen(
     onOpenCrewOverview: () -> Unit,
     onOpenSettings: () -> Unit,
     onAttachImageUri: (android.net.Uri) -> Unit,
-    onAttachApkUri: (android.net.Uri) -> Unit,
     onClearAttachment: () -> Unit,
-    onClearAttachedApk: () -> Unit,
-    onLoadInstalledApps: (Boolean) -> Unit,
-    onAttachInstalledApp: (String) -> Unit,
     onSendMessage: (String) -> Unit,
     onRunTriage: (String?) -> Unit,
     onDismissError: () -> Unit,
@@ -63,11 +59,6 @@ fun WorkspaceScreen(
     onCloseWorkspaceFile: () -> Unit,
     onSaveWorkspaceFile: (String, String) -> Unit,
     onDeleteWorkspaceFile: (String) -> Unit,
-    onOpenHexFile: (String, FileScope) -> Unit,
-    onImportBinaryUri: (android.net.Uri) -> Unit,
-    onCreateEmptyHexBuffer: (String) -> Unit,
-    onSaveHexBytes: (String, ByteArray, FileScope) -> Unit,
-    onCloseHexFile: () -> Unit,
     onBrowseLiveUrl: (String) -> Unit,
     onAddBotMemory: (String, String, String) -> Unit,
     onDeleteBotMemory: (Long) -> Unit,
@@ -101,13 +92,10 @@ fun WorkspaceScreen(
     var showCreateBotDialog by remember { mutableStateOf(false) }
     var pendingCreateSection by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
-    var showInstalledAppsSheet by remember { mutableStateOf(false) }
     var showBotProfileSheet by remember { mutableStateOf(false) }
     var showDesktopScreen by remember { mutableStateOf(false) }
     var desktopInitialApp by remember { mutableStateOf(DesktopApp.TERMINAL) }
     var desktopPlayIntro by remember { mutableStateOf(true) }
-    var desktopDecompilerSource by remember { mutableStateOf("") }
-    var desktopDecompilerTrigger by remember { mutableStateOf(0) }
     var desktopScriptSource by remember { mutableStateOf("") }
     var desktopScriptLanguage by remember { mutableStateOf("python") }
     var desktopScriptTrigger by remember { mutableStateOf(0) }
@@ -117,14 +105,6 @@ fun WorkspaceScreen(
     ) { uri ->
         if (uri != null) {
             onAttachImageUri(uri)
-        }
-    }
-
-    val apkPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onAttachApkUri(uri)
         }
     }
 
@@ -202,8 +182,6 @@ fun WorkspaceScreen(
                         aiState = uiState.aiState,
                         isTriageRunning = uiState.isTriageRunning,
                         attachedBitmap = uiState.attachedImageBitmap,
-                        attachedApk = uiState.attachedApk,
-                        isInspectingApk = uiState.isInspectingApk,
                         isFocusMode = uiState.isFocusMode,
                         isSplitLayout = true,
                         onToggleFocusMode = onSetFocusMode,
@@ -219,13 +197,6 @@ fun WorkspaceScreen(
                         onOpenSettings = onOpenSettings,
                         onOpenAttachmentSheet = { showAttachSheet = true },
                         onClearAttachment = onClearAttachment,
-                        onClearAttachedApk = onClearAttachedApk,
-                        onOpenExtractedBinary = { bin ->
-                            onOpenHexFile(bin.workspacePath, FileScope.BOT)
-                            desktopInitialApp = DesktopApp.HEX_EDITOR
-                            desktopPlayIntro = false
-                            showDesktopScreen = true
-                        },
                         onRunTriage = { onRunTriage(null) },
                         onClearThread = onClearActiveThread,
                         onSendMessage = onSendMessage,
@@ -241,13 +212,6 @@ fun WorkspaceScreen(
                         availableBots = uiState.threads,
                         onForwardBotMessage = onForwardBotMessage,
                         onStopGenerating = onStopGenerating,
-                        onOpenCodeInDecompiler = { snippet ->
-                            desktopDecompilerSource = snippet
-                            desktopDecompilerTrigger++
-                            desktopInitialApp = DesktopApp.DECOMPILER
-                            desktopPlayIntro = false
-                            showDesktopScreen = true
-                        },
                         onRunCodeInConsole = { lang, code ->
                             desktopScriptLanguage = lang
                             desktopScriptSource = code
@@ -348,8 +312,6 @@ fun WorkspaceScreen(
                     aiState = uiState.aiState,
                     isTriageRunning = uiState.isTriageRunning,
                     attachedBitmap = uiState.attachedImageBitmap,
-                    attachedApk = uiState.attachedApk,
-                    isInspectingApk = uiState.isInspectingApk,
                     isFocusMode = uiState.isFocusMode,
                     isSplitLayout = false,
                     onToggleFocusMode = onSetFocusMode,
@@ -365,13 +327,6 @@ fun WorkspaceScreen(
                     onOpenSettings = onOpenSettings,
                     onOpenAttachmentSheet = { showAttachSheet = true },
                     onClearAttachment = onClearAttachment,
-                    onClearAttachedApk = onClearAttachedApk,
-                    onOpenExtractedBinary = { bin ->
-                        onOpenHexFile(bin.workspacePath, FileScope.BOT)
-                        desktopInitialApp = DesktopApp.HEX_EDITOR
-                        desktopPlayIntro = false
-                        showDesktopScreen = true
-                    },
                     onRunTriage = { onRunTriage(null) },
                     onClearThread = onClearActiveThread,
                     onSendMessage = onSendMessage,
@@ -387,13 +342,6 @@ fun WorkspaceScreen(
                     availableBots = uiState.threads,
                     onForwardBotMessage = onForwardBotMessage,
                     onStopGenerating = onStopGenerating,
-                    onOpenCodeInDecompiler = { snippet ->
-                        desktopDecompilerSource = snippet
-                        desktopDecompilerTrigger++
-                        desktopInitialApp = DesktopApp.DECOMPILER
-                        desktopPlayIntro = false
-                        showDesktopScreen = true
-                    },
                     onRunCodeInConsole = { lang, code ->
                         desktopScriptLanguage = lang
                         desktopScriptSource = code
@@ -422,19 +370,6 @@ fun WorkspaceScreen(
 
     if (showAttachSheet) {
         AttachContextSheet(
-            onPickApk = {
-                apkPickerLauncher.launch(
-                    arrayOf(
-                        "application/vnd.android.package-archive",
-                        "application/octet-stream",
-                        "*/*"
-                    )
-                )
-            },
-            onPickInstalledApp = {
-                showInstalledAppsSheet = true
-                onLoadInstalledApps(uiState.showSystemApps)
-            },
             onPickImage = {
                 photoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -445,20 +380,6 @@ fun WorkspaceScreen(
             },
             onRunTriage = { onRunTriage(null) },
             onDismiss = { showAttachSheet = false }
-        )
-    }
-
-    if (showInstalledAppsSheet) {
-        InstalledAppsSheet(
-            apps = uiState.installedApps,
-            isLoading = uiState.isLoadingApps,
-            showSystemApps = uiState.showSystemApps,
-            onToggleSystemApps = { includeSystem ->
-                onLoadInstalledApps(includeSystem)
-            },
-            onRefresh = { onLoadInstalledApps(uiState.showSystemApps) },
-            onSelectApp = { app -> onAttachInstalledApp(app.packageName) },
-            onDismiss = { showInstalledAppsSheet = false }
         )
     }
 
@@ -540,12 +461,7 @@ fun WorkspaceScreen(
             onCloseFile = onCloseWorkspaceFile,
             onSaveFile = onSaveWorkspaceFile,
             onDeleteFile = onDeleteWorkspaceFile,
-            onOpenHexFile = onOpenHexFile,
-            onImportBinaryUri = onImportBinaryUri,
-            onCreateEmptyHexBuffer = onCreateEmptyHexBuffer,
-            onSaveHexBytes = onSaveHexBytes,
-            onCloseHexFile = onCloseHexFile,
-            onAskBotAboutHexSlice = onSendMessage,
+            onAskBotAboutSnippet = onSendMessage,
             onBrowseUrl = onBrowseLiveUrl,
             onAddMemory = onAddBotMemory,
             onDeleteMemory = onDeleteBotMemory,
@@ -555,8 +471,6 @@ fun WorkspaceScreen(
                 showDesktopScreen = false
             },
             onDismiss = { showDesktopScreen = false },
-            initialDecompilerSource = desktopDecompilerSource,
-            initialDecompilerTrigger = desktopDecompilerTrigger,
             onRunScript = onRunScript,
             onClearScriptHistory = onClearScriptHistory,
             onLoadScriptFile = onLoadScriptFile,

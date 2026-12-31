@@ -1,10 +1,12 @@
 package com.example.domain.model
 
+import java.util.LinkedHashMap
 import java.util.Locale
 
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class CodeBlock(val language: String?, val code: String, val isClosed: Boolean = true) : MarkdownBlock
+    data class TaskItem(val text: String, val isChecked: Boolean) : MarkdownBlock
     data class BulletItem(val text: String) : MarkdownBlock
     data class NumberedItem(val number: String, val text: String) : MarkdownBlock
     data class BlockQuote(val text: String) : MarkdownBlock
@@ -12,116 +14,210 @@ sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
 }
 
+/**
+ * Single-pass, allocation-lean Markdown block parser with zero per-line regexes
+ * and a bounded LRU cache so streaming and scrolling stay smooth.
+ */
 object MarkdownParser {
-    private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
-    private val BULLET_REGEX = Regex("""^\s*[-*•]\s+(.+)$""")
-    private val NUMBERED_REGEX = Regex("""^\s*(\d+)[.)]\s+(.+)$""")
-    private val DIVIDER_REGEX = Regex("""^\s*(?:---+|\*\*\*+|___+)\s*$""")
-    private val FENCE_REGEX = Regex("""^\s*```([A-Za-z0-9_+#\-]*)?\s*$""")
+    private const val MAX_CACHE_ENTRIES = 64
+    private val SKILL_STRIP_REGEX = Regex("[*_`]+")
+    private val SLUG_REGEX = Regex("[^a-z0-9]+")
+
+    private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    fun clearCache() {
+        synchronized(parseCache) { parseCache.clear() }
+    }
 
     fun parse(raw: String): List<MarkdownBlock> {
         if (raw.isEmpty()) return emptyList()
-        val lines = raw.replace("\r\n", "\n").split('\n')
-        val blocks = mutableListOf<MarkdownBlock>()
-        val paragraphLines = mutableListOf<String>()
+        synchronized(parseCache) {
+            parseCache[raw]?.let { return it }
+        }
+
+        val blocks = parseInternal(raw)
+        synchronized(parseCache) {
+            parseCache[raw] = blocks
+        }
+        return blocks
+    }
+
+    private fun parseInternal(raw: String): List<MarkdownBlock> {
+        val len = raw.length
+        val blocks = ArrayList<MarkdownBlock>(12)
+        val paragraphBuf = StringBuilder()
+        val codeBuf = StringBuilder()
         var inCodeFence = false
         var fenceLang: String? = null
-        val codeLines = mutableListOf<String>()
+        var hasCodeLine = false
 
         fun flushParagraph() {
-            if (paragraphLines.isNotEmpty()) {
-                val text = paragraphLines.joinToString("\n").trimEnd()
-                if (text.isNotEmpty()) {
-                    blocks.add(MarkdownBlock.Paragraph(text))
+            if (paragraphBuf.isNotEmpty()) {
+                var end = paragraphBuf.length
+                while (end > 0 && paragraphBuf[end - 1].isWhitespace()) end--
+                if (end > 0) {
+                    blocks.add(MarkdownBlock.Paragraph(paragraphBuf.substring(0, end)))
                 }
-                paragraphLines.clear()
+                paragraphBuf.setLength(0)
             }
         }
 
-        for (line in lines) {
+        var pos = 0
+        while (pos < len) {
+            val lineStart = pos
+            val nl = raw.indexOf('\n', pos)
+            val rawEnd = if (nl >= 0) nl else len
+            val lineEnd = if (rawEnd > pos && raw[rawEnd - 1] == '\r') rawEnd - 1 else rawEnd
+            var start = pos
+            while (start < lineEnd && (raw[start] == ' ' || raw[start] == '\t')) start++
+            var trimmedEnd = lineEnd
+            while (trimmedEnd > start && (raw[trimmedEnd - 1] == ' ' || raw[trimmedEnd - 1] == '\t')) trimmedEnd--
+            val trimmedLen = trimmedEnd - start
+            pos = if (nl >= 0) nl + 1 else len
+
             if (inCodeFence) {
-                if (line.trimStart().startsWith("```") && line.trim() == "```") {
+                if (trimmedLen == 3 && raw[start] == '`' && raw[start + 1] == '`' && raw[start + 2] == '`') {
                     blocks.add(
                         MarkdownBlock.CodeBlock(
                             language = fenceLang,
-                            code = codeLines.joinToString("\n"),
+                            code = codeBuf.toString(),
                             isClosed = true
                         )
                     )
-                    codeLines.clear()
+                    codeBuf.setLength(0)
+                    hasCodeLine = false
                     fenceLang = null
                     inCodeFence = false
                 } else {
-                    codeLines.add(line)
+                    if (hasCodeLine) codeBuf.append('\n')
+                    codeBuf.append(raw, lineStart, lineEnd)
+                    hasCodeLine = true
                 }
                 continue
             }
 
-            val fenceMatch = FENCE_REGEX.matchEntire(line)
-            if (fenceMatch != null) {
+            // Fence opening: ```lang
+            if (trimmedLen >= 3 && raw[start] == '`' && raw[start + 1] == '`' && raw[start + 2] == '`') {
+                var langValid = true
+                for (k in start + 3 until trimmedEnd) {
+                    val c = raw[k]
+                    val ok = (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') ||
+                        c == '_' || c == '+' || c == '#' || c == '-'
+                    if (!ok) {
+                        langValid = false
+                        break
+                    }
+                }
+                if (langValid) {
+                    flushParagraph()
+                    inCodeFence = true
+                    fenceLang = if (trimmedLen > 3) raw.substring(start + 3, trimmedEnd) else null
+                    codeBuf.setLength(0)
+                    hasCodeLine = false
+                    continue
+                }
+            }
+
+            // Blank line
+            if (trimmedLen == 0) {
                 flushParagraph()
-                inCodeFence = true
-                fenceLang = fenceMatch.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
                 continue
             }
 
-            if (line.isBlank()) {
-                flushParagraph()
-                continue
-            }
+            val first = raw[start]
 
-            if (DIVIDER_REGEX.matches(line)) {
+            // Divider: ---, ***, ___
+            if (trimmedLen >= 3 && (first == '-' || first == '*' || first == '_') && isAllChar(raw, start, trimmedEnd, first)) {
                 flushParagraph()
                 blocks.add(MarkdownBlock.Divider)
                 continue
             }
 
-            val headingMatch = HEADING_REGEX.matchEntire(line.trim())
-            if (headingMatch != null) {
+            // Heading: #..###### text
+            if (first == '#') {
+                var hEnd = start
+                while (hEnd < trimmedEnd && hEnd - start < 6 && raw[hEnd] == '#') hEnd++
+                val level = hEnd - start
+                if (hEnd < trimmedEnd && raw[hEnd] == ' ') {
+                    var tStart = hEnd + 1
+                    while (tStart < trimmedEnd && raw[tStart] == ' ') tStart++
+                    if (tStart < trimmedEnd) {
+                        flushParagraph()
+                        blocks.add(MarkdownBlock.Heading(level = level, text = raw.substring(tStart, trimmedEnd)))
+                        continue
+                    }
+                }
+            }
+
+            // Block quote: > text
+            if (first == '>') {
                 flushParagraph()
-                blocks.add(
-                    MarkdownBlock.Heading(
-                        level = headingMatch.groupValues[1].length,
-                        text = headingMatch.groupValues[2].trim()
-                    )
-                )
+                var qStart = start + 1
+                while (qStart < trimmedEnd && (raw[qStart] == ' ' || raw[qStart] == '\t')) qStart++
+                blocks.add(MarkdownBlock.BlockQuote(raw.substring(qStart, trimmedEnd)))
                 continue
             }
 
-            if (line.trimStart().startsWith(">")) {
-                flushParagraph()
-                val quoteText = line.trimStart().removePrefix(">").trimStart()
-                blocks.add(MarkdownBlock.BlockQuote(quoteText))
-                continue
+            // Bullet or Task item: -, *, •
+            if ((first == '-' || first == '*' || first == '•') &&
+                start + 1 < trimmedEnd &&
+                (raw[start + 1] == ' ' || raw[start + 1] == '\t')
+            ) {
+                var bStart = start + 2
+                while (bStart < trimmedEnd && (raw[bStart] == ' ' || raw[bStart] == '\t')) bStart++
+                if (bStart < trimmedEnd) {
+                    flushParagraph()
+                    // Check for GitHub-style task checkbox: [ ] or [x] / [X]
+                    if (first == '-' && trimmedEnd - bStart >= 4 &&
+                        raw[bStart] == '[' && raw[bStart + 2] == ']' && raw[bStart + 3] == ' ' &&
+                        (raw[bStart + 1] == ' ' || raw[bStart + 1] == 'x' || raw[bStart + 1] == 'X')
+                    ) {
+                        val checked = raw[bStart + 1] != ' '
+                        var tStart = bStart + 4
+                        while (tStart < trimmedEnd && raw[tStart] == ' ') tStart++
+                        blocks.add(MarkdownBlock.TaskItem(text = raw.substring(tStart, trimmedEnd), isChecked = checked))
+                    } else {
+                        blocks.add(MarkdownBlock.BulletItem(raw.substring(bStart, trimmedEnd)))
+                    }
+                    continue
+                }
             }
 
-            val bulletMatch = BULLET_REGEX.matchEntire(line)
-            if (bulletMatch != null) {
-                flushParagraph()
-                blocks.add(MarkdownBlock.BulletItem(bulletMatch.groupValues[1].trim()))
-                continue
+            // Numbered item: 1. text or 1) text
+            if (first in '0'..'9') {
+                var dEnd = start
+                while (dEnd < trimmedEnd && raw[dEnd] in '0'..'9') dEnd++
+                if (dEnd + 1 < trimmedEnd && (raw[dEnd] == '.' || raw[dEnd] == ')') &&
+                    (raw[dEnd + 1] == ' ' || raw[dEnd + 1] == '\t')
+                ) {
+                    var nStart = dEnd + 2
+                    while (nStart < trimmedEnd && (raw[nStart] == ' ' || raw[nStart] == '\t')) nStart++
+                    if (nStart < trimmedEnd) {
+                        flushParagraph()
+                        blocks.add(
+                            MarkdownBlock.NumberedItem(
+                                number = raw.substring(start, dEnd),
+                                text = raw.substring(nStart, trimmedEnd)
+                            )
+                        )
+                        continue
+                    }
+                }
             }
 
-            val numberedMatch = NUMBERED_REGEX.matchEntire(line)
-            if (numberedMatch != null) {
-                flushParagraph()
-                blocks.add(
-                    MarkdownBlock.NumberedItem(
-                        number = numberedMatch.groupValues[1],
-                        text = numberedMatch.groupValues[2].trim()
-                    )
-                )
-                continue
-            }
-
-            paragraphLines.add(line)
+            // Plain paragraph line
+            if (paragraphBuf.isNotEmpty()) paragraphBuf.append('\n')
+            paragraphBuf.append(raw, lineStart, lineEnd)
         }
 
         if (inCodeFence) {
             blocks.add(
                 MarkdownBlock.CodeBlock(
                     language = fenceLang,
-                    code = codeLines.joinToString("\n"),
+                    code = codeBuf.toString(),
                     isClosed = false
                 )
             )
@@ -130,6 +226,13 @@ object MarkdownParser {
         }
 
         return blocks
+    }
+
+    private fun isAllChar(s: String, start: Int, end: Int, target: Char): Boolean {
+        for (i in start until end) {
+            if (s[i] != target) return false
+        }
+        return true
     }
 
     fun suggestSkillName(content: String): String {
@@ -141,18 +244,18 @@ object MarkdownParser {
             ?: content.lineSequence()
                 .map { it.trim().trimStart('#', '-', '*', '>', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ') }
                 .firstOrNull { it.length >= 6 }
-            ?: "RE Workflow"
+            ?: "App Workflow"
         return candidate
-            .replace(Regex("[*_`]+"), "")
+            .replace(SKILL_STRIP_REGEX, "")
             .trim()
             .take(40)
-            .ifBlank { "RE Workflow" }
+            .ifBlank { "App Workflow" }
     }
 
     fun toSkillSlug(name: String): String {
         val slug = name.trim()
             .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), "-")
+            .replace(SLUG_REGEX, "-")
             .trim('-')
             .take(36)
         return slug.ifBlank { "custom-skill" }

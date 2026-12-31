@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,11 +45,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -70,11 +74,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,12 +103,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.apk.ApkInspectorService
-import com.example.domain.model.ApkInspectionReport
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotThread
 import com.example.domain.model.ChatMessage
-import com.example.domain.model.ExtractedApkBinary
 import com.example.domain.model.MessageSenderType
 import com.example.ui.components.BotAvatar
 import com.example.ui.components.LocalReducedMotion
@@ -130,8 +134,6 @@ fun ChatThreadPane(
     aiState: AiStreamState,
     isTriageRunning: Boolean,
     attachedBitmap: Bitmap?,
-    attachedApk: ApkInspectionReport?,
-    isInspectingApk: Boolean,
     isFocusMode: Boolean,
     isSplitLayout: Boolean,
     onToggleFocusMode: (Boolean) -> Unit,
@@ -143,8 +145,6 @@ fun ChatThreadPane(
     onOpenSettings: () -> Unit,
     onOpenAttachmentSheet: () -> Unit,
     onClearAttachment: () -> Unit,
-    onClearAttachedApk: () -> Unit,
-    onOpenExtractedBinary: (ExtractedApkBinary) -> Unit = {},
     onRunTriage: () -> Unit,
     onClearThread: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -161,7 +161,6 @@ fun ChatThreadPane(
     availableBots: List<BotThread> = emptyList(),
     onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onStopGenerating: () -> Unit = {},
-    onOpenCodeInDecompiler: (String) -> Unit = {},
     onRunCodeInConsole: ((String, String) -> Unit)? = null,
     customSlashTemplates: List<CustomSlashTemplate> = emptyList(),
     botSkills: List<BotMemory> = emptyList(),
@@ -173,8 +172,19 @@ fun ChatThreadPane(
     var inputText by rememberSaveable { mutableStateOf("") }
     var showTemplateManager by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotion.current
     val haptics = rememberWorkspaceHaptics()
+    val otherBots = remember(availableBots, activeThread?.id) {
+        availableBots.filter { it.id != activeThread?.id }
+    }
+    val showJumpToBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 4 && lastVisible < info.totalItemsCount - 2
+        }
+    }
 
     val streamingState = (aiState as? AiStreamState.Streaming)
         ?.takeIf { it.threadId == activeThread?.id }
@@ -497,7 +507,7 @@ fun ChatThreadPane(
                         ChatMessageRow(
                             message = msg,
                             transformState = messageTransformState,
-                            availableBots = availableBots.filter { it.id != activeThread?.id },
+                            availableBots = otherBots,
                             onEditBotMessage = onEditBotMessage,
                             onEnhanceBotMessage = onEnhanceBotMessage,
                             onPlanBotMessage = onPlanBotMessage,
@@ -505,7 +515,6 @@ fun ChatThreadPane(
                             onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                             onExplainBotReasoning = onExplainBotReasoning,
                             onForwardBotMessage = onForwardBotMessage,
-                            onOpenCodeInDecompiler = onOpenCodeInDecompiler,
                             onRunCodeInConsole = onRunCodeInConsole,
                             onDetailsClick = onOpenSettings,
                             onOpenSpawnedBot = onOpenSpawnedBot,
@@ -519,7 +528,6 @@ fun ChatThreadPane(
                                 botName = activeThread?.title ?: "Assistant",
                                 text = null,
                                 statusLabel = null,
-                                onOpenCodeInDecompiler = onOpenCodeInDecompiler,
                                 onRunCodeInConsole = onRunCodeInConsole
                             )
                         }
@@ -529,7 +537,6 @@ fun ChatThreadPane(
                                 botName = activeThread?.title ?: "Assistant",
                                 text = streamingText,
                                 statusLabel = streamingState.statusLabel,
-                                onOpenCodeInDecompiler = onOpenCodeInDecompiler,
                                 onRunCodeInConsole = onRunCodeInConsole
                             )
                         }
@@ -544,152 +551,59 @@ fun ChatThreadPane(
                         }
                     }
                 }
-            }
-        }
 
-        // Attached APK Inspection Progress Chip
-        if (isInspectingApk) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = stringResource(R.string.apk_inspecting_label),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-        }
-
-        // Attached APK Metadata Chip
-        if (attachedApk != null) {
-            val formattedSize = ApkInspectorService.formatByteSize(attachedApk.apkSizeBytes)
-            Row(
-                modifier = Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showJumpToBottom,
+                    enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.88f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+                    exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.88f),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("attached_apk_chip")
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Android,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "${attachedApk.displayName} (${attachedApk.packageName})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = attachedApk.toShortSummary(formattedSize),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = onClearAttachedApk,
-                                modifier = Modifier.testTag("attached_apk_remove_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.cd_remove_attached_apk),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        if (attachedApk.extractedBinaries.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(end = 6.dp, bottom = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                attachedApk.extractedBinaries.take(6).forEach { bin ->
-                                    val shortName = bin.archivePath.substringAfterLast('/')
-                                    Surface(
-                                        onClick = { onOpenExtractedBinary(bin) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("attached_apk_binary_${shortName.lowercase()}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DataObject,
-                                                contentDescription = "Open $shortName in Hex Editor",
-                                                tint = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = "$shortName (Hex)",
-                                                style = MonoCodeStyle.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
+                    Surface(
+                        onClick = {
+                            haptics.selectionTick()
+                            val target = (messages.size + if (streamingState != null) 1 else 0).coerceAtLeast(0)
+                            coroutineScope.launch {
+                                if (reducedMotion) {
+                                    listState.scrollToItem(target)
+                                } else {
+                                    listState.animateScrollToItem(target)
                                 }
                             }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 3.dp,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("jump_to_latest_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDownward,
+                                contentDescription = "Jump to latest message",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Latest",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
             }
         }
+
+
 
         // Attached Image Preview Chip
         if (attachedBitmap != null) {
@@ -724,8 +638,7 @@ fun ChatThreadPane(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         IconButton(
-                            onClick = onClearAttachment,
-                            modifier = Modifier.size(28.dp)
+                            onClick = onClearAttachment
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
@@ -795,7 +708,7 @@ fun ChatThreadPane(
             )
             if (exactAction != null && exactAction.action != SlashCommandAction.INSERT_TEMPLATE) {
                 handleSelectSlashCommand(exactAction)
-            } else if (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) {
+            } else if (inputText.isNotBlank() || attachedBitmap != null) {
                 onSendMessage(inputText)
                 inputText = ""
             }
@@ -933,8 +846,7 @@ fun ChatThreadPane(
                     }
 
                     val isGenerating = aiState is AiStreamState.Loading || streamingState != null
-                    val canSend = (inputText.isNotBlank() || attachedBitmap != null || attachedApk != null) &&
-                        !isGenerating && !isInspectingApk
+                    val canSend = (inputText.isNotBlank() || attachedBitmap != null) && !isGenerating
                     val sendBg by animateColorAsState(
                         targetValue = when {
                             isGenerating -> MaterialTheme.colorScheme.errorContainer
@@ -1028,7 +940,6 @@ private fun ChatMessageRow(
     onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit,
     onExplainBotReasoning: (ChatMessage) -> Unit,
     onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit,
-    onOpenCodeInDecompiler: (String) -> Unit,
     onRunCodeInConsole: ((String, String) -> Unit)? = null,
     onDetailsClick: () -> Unit,
     onOpenSpawnedBot: (String) -> Unit,
@@ -1083,7 +994,6 @@ private fun ChatMessageRow(
                 onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                 onExplainReasoning = onExplainBotReasoning,
                 onForwardMessage = onForwardBotMessage,
-                onOpenCodeInDecompiler = onOpenCodeInDecompiler,
                 onRunCodeInConsole = onRunCodeInConsole,
                 modifier = modifier
             )
@@ -1253,7 +1163,6 @@ private fun StreamingStatusBubble(
     botName: String,
     text: String?,
     statusLabel: String?,
-    onOpenCodeInDecompiler: (String) -> Unit,
     onRunCodeInConsole: ((String, String) -> Unit)? = null
 ) {
     Surface(
@@ -1284,7 +1193,6 @@ private fun StreamingStatusBubble(
             if (!text.isNullOrEmpty()) {
                 MarkdownContentView(
                     text = text,
-                    onOpenCodeInDecompiler = onOpenCodeInDecompiler,
                     onRunCodeInConsole = onRunCodeInConsole
                 )
             }

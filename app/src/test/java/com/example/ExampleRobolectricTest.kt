@@ -82,7 +82,7 @@ class ExampleRobolectricTest {
     val defaultBot = BotThread(
       id = "test-bot",
       title = "Test",
-      roleLabel = "Reverse Engineer",
+      roleLabel = "App Builder",
       avatarShape = BotAvatarShape.CIRCLE,
       accentHex = BOT_COLOR_PALETTE[3],
       isFeatured = false,

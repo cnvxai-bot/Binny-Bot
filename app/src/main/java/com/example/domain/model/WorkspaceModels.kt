@@ -84,7 +84,7 @@ enum class EndpointType(
         description = "Chat Completions & /models API (OpenAI, OpenRouter, Groq, Ollama, LM Studio, vLLM)"
     ),
     BRIDGE(
-        displayName = "Analysis Bridge",
+        displayName = "API Bridge",
         description = "Custom HTTP endpoint health & reachability check"
     )
 }
@@ -98,15 +98,15 @@ enum class MessageSenderType {
 }
 
 object WorkspaceSections {
-    const val REVERSE_ENGINEERING = "Reverse Engineering"
-    const val FEATURE_RECONSTRUCTION = "Feature Reconstruction"
-    const val CLEAN_ROOM = "Clean-room"
+    const val GENERAL_CHAT = "General Chat"
+    const val CODING = "Coding"
+    const val APP_BUILDING = "App Building"
     const val UNASSIGNED = "Unassigned"
 
     val BUILT_IN = listOf(
-        REVERSE_ENGINEERING,
-        FEATURE_RECONSTRUCTION,
-        CLEAN_ROOM
+        GENERAL_CHAT,
+        CODING,
+        APP_BUILDING
     )
 }
 
@@ -247,27 +247,38 @@ fun resolveBotSection(
 
     val haystack = "${thread.id} ${thread.title} ${thread.roleLabel}".lowercase()
     return when {
-        thread.id in setOf("reverse-engineering", "smali", "grok-bot") ||
-            haystack.contains("reverse") ||
-            haystack.contains("smali") ||
-            haystack.contains("bytecode") ||
-            haystack.contains("gitreverse") ||
-            haystack.contains("apk") ||
-            haystack.contains("elf") ||
-            haystack.contains("hex") -> WorkspaceSections.REVERSE_ENGINEERING
+        thread.id in setOf("assistant", "grok-bot") ||
+            haystack.contains("general") ||
+            haystack.contains("assistant") ||
+            haystack.contains("chat") ||
+            haystack.contains("research") ||
+            haystack.contains("writer") ||
+            haystack.contains("idea") -> WorkspaceSections.GENERAL_CHAT
 
-        thread.id in setOf("code-to-prompt", "chief") ||
-            haystack.contains("feature") ||
-            haystack.contains("prompt") ||
-            haystack.contains("compiler") ||
+        thread.id in setOf("code-architect", "pr-reviewer", "testbot") ||
+            haystack.contains("code") ||
             haystack.contains("coding") ||
-            haystack.contains("reconstruct") -> WorkspaceSections.FEATURE_RECONSTRUCTION
-
-        thread.id in setOf("pr-reviewer", "testbot") ||
-            haystack.contains("clean") ||
+            haystack.contains("kotlin") ||
+            haystack.contains("python") ||
+            haystack.contains("rust") ||
+            haystack.contains("sql") ||
             haystack.contains("review") ||
             haystack.contains("test") ||
-            haystack.contains("audit") -> WorkspaceSections.CLEAN_ROOM
+            haystack.contains("debug") ||
+            haystack.contains("refactor") ||
+            haystack.contains("git") -> WorkspaceSections.CODING
+
+        thread.id in setOf("app-studio", "chief", "prompt-builder", "code-to-prompt") ||
+            haystack.contains("app") ||
+            haystack.contains("build") ||
+            haystack.contains("compose") ||
+            haystack.contains("ui") ||
+            haystack.contains("spec") ||
+            haystack.contains("prompt") ||
+            haystack.contains("architect") ||
+            haystack.contains("studio") ||
+            haystack.contains("crew") ||
+            haystack.contains("product") -> WorkspaceSections.APP_BUILDING
 
         else -> WorkspaceSections.UNASSIGNED
     }

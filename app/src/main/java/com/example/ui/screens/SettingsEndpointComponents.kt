@@ -173,7 +173,7 @@ internal fun EndpointConfigFormContent(
             onValueChange = onNameChange,
             label = { Text("Endpoint Name") },
             placeholder = {
-                Text(if (isOpenAi) "e.g. Local Ollama or OpenRouter" else "e.g. Frida Symbol Bridge")
+                Text(if (isOpenAi) "e.g. Local Ollama or OpenRouter" else "e.g. Local API Bridge")
             },
             singleLine = true,
             isError = showErrors && endpointForm.validation.nameError != null,

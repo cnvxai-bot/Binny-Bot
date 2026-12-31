@@ -1,6 +1,6 @@
 {
   "name": "BinnyLab",
-  "description": "Multi-bot reverse engineering workspace and Gemini AI bytecode analysis companion.",
+  "description": "Multi-bot AI workspace for general chat, coding, and app building.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

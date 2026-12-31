@@ -4,6 +4,7 @@ import com.example.domain.model.FileScope
 import com.example.domain.model.WorkspaceFileEntry
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * App-private, path-confined file workspace giving every bot its own persistent directory
@@ -14,16 +15,36 @@ class BotFileWorkspace(
 ) {
     private val botsDir: File = File(workspaceRootDir, "bots")
     private val sharedDir: File = File(workspaceRootDir, "shared")
+    private val rootCanonicalCache = ConcurrentHashMap<Pair<String, FileScope>, File>()
+    private val listingCache = ConcurrentHashMap<Pair<String, FileScope>, List<WorkspaceFileEntry>>()
+
+    private fun cacheKey(threadId: String, scope: FileScope): Pair<String, FileScope> =
+        (if (scope == FileScope.SHARED) "__shared__" else sanitizeId(threadId)) to scope
+
+    fun invalidateListingCache(threadId: String? = null, scope: FileScope? = null) {
+        if (threadId == null || scope == null) {
+            listingCache.clear()
+        } else {
+            listingCache.remove(cacheKey(threadId, scope))
+        }
+    }
 
     fun rootFor(threadId: String, scope: FileScope): File {
+        val key = cacheKey(threadId, scope)
+        val cached = rootCanonicalCache[key]
+        if (cached != null && cached.exists()) {
+            return cached
+        }
         val dir = when (scope) {
-            FileScope.BOT -> File(botsDir, sanitizeId(threadId))
+            FileScope.BOT -> File(botsDir, key.first)
             FileScope.SHARED -> sharedDir
         }
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        return dir
+        val canonical = dir.canonicalFile
+        rootCanonicalCache[key] = canonical
+        return canonical
     }
 
     fun resolveConfined(
@@ -60,6 +81,11 @@ class BotFileWorkspace(
         scope: FileScope = FileScope.BOT,
         recursive: Boolean = true
     ): List<WorkspaceFileEntry> {
+        val key = cacheKey(threadId, scope)
+        val isRootRecursive = recursive && (relativePath.trim().let { it.isEmpty() || it == "." || it == "/" })
+        if (isRootRecursive) {
+            listingCache[key]?.let { return it }
+        }
         val target = resolveConfined(threadId, relativePath, scope)
         if (!target.exists()) return emptyList()
         if (target.isFile) {
@@ -73,21 +99,67 @@ class BotFileWorkspace(
                 )
             )
         }
-        val root = rootFor(threadId, scope).canonicalFile
-        val items = if (recursive) {
-            target.walkTopDown().filter { it.canonicalFile.path != root.path }.take(MAX_FILES_PER_SCOPE).toList()
-        } else {
-            target.listFiles()?.toList().orEmpty()
-        }
-        return items.map { file ->
-            WorkspaceFileEntry(
-                relativePath = relativePathOf(threadId, file, scope),
-                isDirectory = file.isDirectory,
-                sizeBytes = if (file.isFile) file.length() else 0L,
-                lastModified = file.lastModified(),
-                scope = scope
+        val root = rootFor(threadId, scope)
+        val rootPath = root.path
+        val rootPrefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
+        val result = ArrayList<WorkspaceFileEntry>(32)
+
+        fun collectEntry(file: File) {
+            val path = file.path
+            val rel = if (path == rootPath) {
+                "."
+            } else if (path.startsWith(rootPrefix)) {
+                path.substring(rootPrefix.length).replace(File.separatorChar, '/')
+            } else {
+                file.canonicalPath.removePrefix(rootPrefix).replace(File.separatorChar, '/')
+            }
+            val isDir = file.isDirectory
+            result.add(
+                WorkspaceFileEntry(
+                    relativePath = rel,
+                    isDirectory = isDir,
+                    sizeBytes = if (isDir) 0L else file.length(),
+                    lastModified = file.lastModified(),
+                    scope = scope
+                )
             )
-        }.sortedWith(compareBy<WorkspaceFileEntry> { !it.isDirectory }.thenBy { it.relativePath.lowercase() })
+        }
+
+        if (recursive) {
+            val stack = ArrayDeque<File>()
+            stack.addLast(target)
+            while (stack.isNotEmpty() && result.size < MAX_FILES_PER_SCOPE) {
+                val dir = stack.removeLast()
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (result.size >= MAX_FILES_PER_SCOPE) break
+                    collectEntry(child)
+                    if (child.isDirectory) {
+                        stack.addLast(child)
+                    }
+                }
+            }
+        } else {
+            val children = target.listFiles()
+            if (children != null) {
+                for (child in children) {
+                    if (result.size >= MAX_FILES_PER_SCOPE) break
+                    collectEntry(child)
+                }
+            }
+        }
+
+        result.sortWith { a, b ->
+            if (a.isDirectory != b.isDirectory) {
+                if (a.isDirectory) -1 else 1
+            } else {
+                a.relativePath.compareTo(b.relativePath, ignoreCase = true)
+            }
+        }
+        if (isRootRecursive) {
+            listingCache[key] = result
+        }
+        return result
     }
 
     fun readFileText(
@@ -134,8 +206,8 @@ class BotFileWorkspace(
         append: Boolean = false
     ): WorkspaceFileEntry {
         val file = resolveConfined(threadId, relativePath, scope)
-        val root = rootFor(threadId, scope).canonicalFile
-        if (file.canonicalFile.path == root.path) {
+        val root = rootFor(threadId, scope)
+        if (file.path == root.path) {
             throw IOException("Cannot overwrite workspace root directory.")
         }
         val bytes = content.toByteArray(Charsets.UTF_8)
@@ -144,7 +216,7 @@ class BotFileWorkspace(
             throw IOException("File size exceeds ${MAX_FILE_BYTES / 1024} KB workspace limit.")
         }
         if (!file.exists()) {
-            val currentCount = root.walkTopDown().count { it.isFile }
+            val currentCount = countFilesUpTo(root, MAX_FILES_PER_SCOPE)
             if (currentCount >= MAX_FILES_PER_SCOPE) {
                 throw IOException("Workspace file limit reached ($MAX_FILES_PER_SCOPE files).")
             }
@@ -155,6 +227,7 @@ class BotFileWorkspace(
         } else {
             file.writeText(content, Charsets.UTF_8)
         }
+        invalidateListingCache(threadId, scope)
         return WorkspaceFileEntry(
             relativePath = relativePathOf(threadId, file, scope),
             isDirectory = false,
@@ -171,21 +244,22 @@ class BotFileWorkspace(
         scope: FileScope = FileScope.BOT
     ): WorkspaceFileEntry {
         val file = resolveConfined(threadId, relativePath, scope)
-        val root = rootFor(threadId, scope).canonicalFile
-        if (file.canonicalFile.path == root.path) {
+        val root = rootFor(threadId, scope)
+        if (file.path == root.path) {
             throw IOException("Cannot overwrite workspace root directory.")
         }
         if (bytes.size.toLong() > MAX_FILE_BYTES) {
             throw IOException("File size exceeds ${MAX_FILE_BYTES / 1024} KB workspace limit.")
         }
         if (!file.exists()) {
-            val currentCount = root.walkTopDown().count { it.isFile }
+            val currentCount = countFilesUpTo(root, MAX_FILES_PER_SCOPE)
             if (currentCount >= MAX_FILES_PER_SCOPE) {
                 throw IOException("Workspace file limit reached ($MAX_FILES_PER_SCOPE files).")
             }
         }
         file.parentFile?.mkdirs()
         file.writeBytes(bytes)
+        invalidateListingCache(threadId, scope)
         return WorkspaceFileEntry(
             relativePath = relativePathOf(threadId, file, scope),
             isDirectory = false,
@@ -204,6 +278,7 @@ class BotFileWorkspace(
         if (!dir.exists() && !dir.mkdirs()) {
             throw IOException("Failed to create directory: $relativePath")
         }
+        invalidateListingCache(threadId, scope)
         return WorkspaceFileEntry(
             relativePath = relativePathOf(threadId, dir, scope),
             isDirectory = true,
@@ -218,13 +293,34 @@ class BotFileWorkspace(
         relativePath: String,
         scope: FileScope = FileScope.BOT
     ): Boolean {
-        val root = rootFor(threadId, scope).canonicalFile
+        val root = rootFor(threadId, scope)
         val target = resolveConfined(threadId, relativePath, scope)
-        if (target.canonicalFile.path == root.path) {
+        if (target.path == root.path) {
             throw SecurityException("Cannot delete workspace root directory.")
         }
         if (!target.exists()) return false
-        return if (target.isDirectory) target.deleteRecursively() else target.delete()
+        val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
+        if (deleted) invalidateListingCache(threadId, scope)
+        return deleted
+    }
+
+    private fun countFilesUpTo(root: File, limit: Int): Int {
+        var count = 0
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty() && count < limit) {
+            val dir = stack.removeLast()
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                if (child.isDirectory) {
+                    stack.addLast(child)
+                } else {
+                    count++
+                    if (count >= limit) return count
+                }
+            }
+        }
+        return count
     }
 
     fun copyPath(
@@ -299,11 +395,12 @@ class BotFileWorkspace(
 
     private fun sanitizeId(raw: String): String =
         raw.lowercase()
-            .replace(Regex("[^a-z0-9_-]"), "_")
+            .replace(SANITIZE_ID_REGEX, "_")
             .take(64)
             .ifBlank { "default" }
 
     companion object {
+        private val SANITIZE_ID_REGEX = Regex("[^a-z0-9_-]")
         const val MAX_FILE_BYTES = 2 * 1024 * 1024L // 2 MB per file
         const val MAX_FILES_PER_SCOPE = 200
         const val MAX_READ_CHARS = 16_000

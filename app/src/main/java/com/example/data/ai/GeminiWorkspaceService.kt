@@ -50,21 +50,21 @@ class GeminiWorkspaceService {
             properties = mapOf(
                 "riskLevel" to Schema.enumeration(
                     values = listOf("LOW", "MEDIUM", "HIGH", "CRITICAL"),
-                    description = "Assessed reverse engineering or security risk level"
+                    description = "Assessed task complexity or priority level"
                 ),
                 "summary" to Schema.string(
-                    description = "Concise 1-2 sentence technical assessment"
+                    description = "Concise 1-2 sentence technical or project assessment"
                 ),
                 "indicators" to Schema.array(
                     items = Schema.string(),
-                    description = "Key bytecode, CLI, or behavioral indicators observed"
+                    description = "Key findings, patterns, or components observed"
                 ),
                 "recommendedBot" to Schema.string(
-                    description = "Best BINNY specialist bot to handle next steps"
+                    description = "Best specialist bot to handle next steps"
                 ),
                 "nextSteps" to Schema.array(
                     items = Schema.string(),
-                    description = "Ordered actionable reverse engineering steps"
+                    description = "Ordered actionable coding, app-building, or follow-up steps"
                 )
             )
         )
@@ -99,8 +99,8 @@ class GeminiWorkspaceService {
         },
         systemInstruction = content {
             text(
-                "You are BinnyLab's automated Reverse Engineering Triage Engine. " +
-                    "Inspect the provided command, code snippet, or conversation context and return a concise JSON triage report."
+                "You are BinnyLab's automated Structured Review Assistant. " +
+                    "Inspect the provided question, code snippet, app idea, or conversation context and return a concise JSON review report."
             )
         }
     )
@@ -282,7 +282,7 @@ class GeminiWorkspaceService {
             riskLevel = json.optString("riskLevel", "MEDIUM"),
             summary = json.optString("summary", "Analysis completed."),
             indicators = indicators,
-            recommendedBot = json.optString("recommendedBot", "Grok Bot"),
+            recommendedBot = json.optString("recommendedBot", "Assistant"),
             nextSteps = nextSteps
         )
     }

@@ -266,25 +266,6 @@ class SandboxedShellRunner(
         "sha256" -> hashCommand(threadId, args.firstOrNull(), stdin, "SHA-256")
         "md5" -> hashCommand(threadId, args.firstOrNull(), stdin, "MD5")
 
-        "hexdump" -> {
-            val (limitBytes, rest) = parseCountFlag(args, defaultCount = 128)
-            val fileArg = rest.firstOrNull() ?: throw IllegalArgumentException("Usage: hexdump [-n N] <file>")
-            val (relPath, scope) = resolveScopeAndPath(fileArg)
-            val bytes = workspace.readFileBytes(threadId, relPath, scope).take(limitBytes.coerceIn(16, 1024))
-            formatHexDump(bytes.toByteArray())
-        }
-
-        "strings" -> {
-            val (minLen, rest) = parseCountFlag(args, defaultCount = 4)
-            val fileArg = rest.firstOrNull() ?: throw IllegalArgumentException("Usage: strings [-n N] <file>")
-            val (relPath, scope) = resolveScopeAndPath(fileArg)
-            val bytes = workspace.readFileBytes(threadId, relPath, scope)
-            extractPrintableStrings(bytes, minLen.coerceIn(3, 64))
-                .take(80)
-                .joinToString("\n")
-                .ifEmpty { "(no printable strings)" }
-        }
-
         "sh", "bash", "python", "python3" -> {
             val runner = scriptRunner
                 ?: throw IllegalStateException("Script runner is not initialized in this sandbox.")
@@ -385,42 +366,6 @@ class SandboxedShellRunner(
         return count to remaining
     }
 
-    private fun formatHexDump(bytes: ByteArray): String = buildString {
-        for (offset in bytes.indices step 16) {
-            val end = minOf(offset + 16, bytes.size)
-            append(String.format(Locale.US, "%04x  ", offset))
-            for (i in offset until offset + 16) {
-                if (i < end) {
-                    append(String.format(Locale.US, "%02x ", bytes[i].toInt() and 0xFF))
-                } else {
-                    append("   ")
-                }
-            }
-            append(" |")
-            for (i in offset until end) {
-                val c = bytes[i].toInt() and 0xFF
-                append(if (c in 32..126) c.toChar() else '.')
-            }
-            appendLine("|")
-        }
-    }.trimEnd()
-
-    private fun extractPrintableStrings(bytes: ByteArray, minLen: Int): List<String> {
-        val found = mutableListOf<String>()
-        val current = StringBuilder()
-        for (b in bytes) {
-            val v = b.toInt() and 0xFF
-            if (v in 32..126) {
-                current.append(v.toChar())
-            } else {
-                if (current.length >= minLen) found.add(current.toString())
-                current.setLength(0)
-            }
-        }
-        if (current.length >= minLen) found.add(current.toString())
-        return found
-    }
-
     private data class RedirectSpec(val targetPath: String, val append: Boolean)
 
     private fun splitRedirection(commandLine: String): Pair<String, RedirectSpec?> {
@@ -504,8 +449,7 @@ class SandboxedShellRunner(
             Sandboxed Computer Commands (app-private workspace + /shared):
               Files:    ls [-la], find, tree, cat, head [-n N], tail [-n N], wc [-l|-w|-c]
                         touch, mkdir -p, rm, cp, mv, stat
-              Text/RE:  echo, grep [-i], sort [-r], uniq, base64 [-d]
-                        sha256, md5, hexdump [-n N], strings [-n N]
+              Text:     echo, grep [-i], sort [-r], uniq, base64 [-d], sha256, md5
               Scripts:  bash/sh <file|-c code>, python/python3 <file|-c code>
               System:   pwd, whoami, uname, date, env, help
               Syntax:   Supports pipes (|) and file redirection (> and >>)

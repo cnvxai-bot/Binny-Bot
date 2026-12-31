@@ -67,8 +67,8 @@ object AgentToolProtocol {
         appendLine("After you receive <tool_result>, inspect the real output and either call another tool or give your final concise answer.")
         appendLine("Never invent or fake tool outputs. Only use tools when actually needed.")
         appendLine("Tools:")
-        appendLine("- run_command: args {command}. Runs a safe sandbox command in your workspace + /shared (ls, cat, grep, head, tail, wc, find, tree, mkdir, touch, rm, cp, mv, echo, sort, uniq, base64, sha256, md5, hexdump, strings, bash, python3, date, env, help; supports |, >, >>).")
-        appendLine("- run_script: args {language: \"bash\"|\"python\", path?, code?, save?}. Autonomously writes and executes a sandboxed Bash or Python-subset script (base64, hashlib, re, json, math, binascii, file open/read/write, loops, XOR) in your workspace to solve analysis tasks. When code is provided, saves to scripts/<name>.sh|.py unless save=\"false\".")
+        appendLine("- run_command: args {command}. Runs a safe sandbox command in your workspace + /shared (ls, cat, grep, head, tail, wc, find, tree, mkdir, touch, rm, cp, mv, echo, sort, uniq, base64, sha256, md5, bash, python3, date, env, help; supports |, >, >>).")
+        appendLine("- run_script: args {language: \"bash\"|\"python\", path?, code?, save?}. Autonomously writes and executes a sandboxed Bash or Python-subset script (base64, hashlib, re, json, math, file open/read/write, loops) in your workspace to solve coding and automation tasks. When code is provided, saves to scripts/<name>.sh|.py unless save=\"false\".")
         appendLine("- browse_url: args {url}. Fetches a live public http/https webpage and returns clean text + links.")
         appendLine("- list_files: args {path?, scope?} where scope is \"bot\" or \"shared\".")
         appendLine("- read_file: args {path, scope?}.")
@@ -85,6 +85,7 @@ object AgentToolProtocol {
     }.trim()
 
     fun extractToolCall(rawText: String): ToolCallRequest? {
+        if (rawText.indexOf("<tool_call>", ignoreCase = true) < 0) return null
         val match = TOOL_CALL_REGEX.find(rawText) ?: return null
         val jsonText = match.groupValues.getOrNull(1)?.trim() ?: return null
         return runCatching {
@@ -104,8 +105,27 @@ object AgentToolProtocol {
         }.getOrNull()
     }
 
-    fun stripToolCallTags(rawText: String): String =
-        TOOL_CALL_REGEX.replace(rawText, "").trim()
+    fun stripToolCallTags(rawText: String): String {
+        val openIdx = rawText.indexOf("<tool_call>", ignoreCase = true)
+        if (openIdx < 0) return rawText
+        val sb = StringBuilder(rawText.length)
+        var cursor = 0
+        var nextOpen = openIdx
+        while (nextOpen >= 0) {
+            val closeIdx = rawText.indexOf("</tool_call>", nextOpen + 11, ignoreCase = true)
+            if (closeIdx < 0) break
+            if (nextOpen > cursor) {
+                sb.append(rawText, cursor, nextOpen)
+            }
+            cursor = closeIdx + 12
+            nextOpen = rawText.indexOf("<tool_call>", cursor, ignoreCase = true)
+        }
+        if (cursor == 0) return rawText
+        if (cursor < rawText.length) {
+            sb.append(rawText, cursor, rawText.length)
+        }
+        return sb.toString().trim()
+    }
 
     fun formatToolResultForModel(result: ToolExecutionResult): String {
         val status = if (result.isSuccess) "ok" else "error"

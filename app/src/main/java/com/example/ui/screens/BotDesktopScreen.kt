@@ -35,8 +35,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Memory
@@ -126,20 +124,13 @@ fun BotDesktopScreen(
     onCloseFile: () -> Unit,
     onSaveFile: (String, String) -> Unit,
     onDeleteFile: (String) -> Unit,
-    onOpenHexFile: (String, FileScope) -> Unit,
-    onImportBinaryUri: (android.net.Uri) -> Unit,
-    onCreateEmptyHexBuffer: (String) -> Unit,
-    onSaveHexBytes: (String, ByteArray, FileScope) -> Unit,
-    onCloseHexFile: () -> Unit,
-    onAskBotAboutHexSlice: (String) -> Unit,
+    onAskBotAboutSnippet: (String) -> Unit,
     onBrowseUrl: (String) -> Unit,
     onAddMemory: (String, String, String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onClearToolLogs: () -> Unit,
     onSelectSpawnedBot: (String) -> Unit,
     onDismiss: () -> Unit,
-    initialDecompilerSource: String = "",
-    initialDecompilerTrigger: Int = 0,
     onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit = { _, _, _, _ -> },
     onClearScriptHistory: () -> Unit = {},
     onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> },
@@ -156,8 +147,6 @@ fun BotDesktopScreen(
     var showHelpDialog by remember { mutableStateOf(false) }
     var showStartMenu by remember { mutableStateOf(false) }
     var keyboardTrigger by remember { mutableIntStateOf(0) }
-    var decompilerSource by remember(initialDecompilerTrigger) { mutableStateOf(initialDecompilerSource) }
-    var decompilerTrigger by remember(initialDecompilerTrigger) { mutableIntStateOf(initialDecompilerTrigger) }
     var scriptSource by remember(initialScriptTrigger) { mutableStateOf(initialScriptSource) }
     var scriptLanguage by remember(initialScriptTrigger) { mutableStateOf(initialScriptLanguage) }
     var scriptTrigger by remember(initialScriptTrigger) { mutableIntStateOf(initialScriptTrigger) }
@@ -185,13 +174,11 @@ fun BotDesktopScreen(
             phase = ConnectionPhase.DESKTOP
             // Gently glide pointer to the active dock icon like the reference video
             pointerTarget = when (initialApp) {
-                DesktopApp.FILES -> Offset(0.32f, 0.94f)
-                DesktopApp.BROWSER -> Offset(0.38f, 0.94f)
-                DesktopApp.TERMINAL -> Offset(0.44f, 0.94f)
-                DesktopApp.SCRIPT_CONSOLE -> Offset(0.50f, 0.94f)
-                DesktopApp.HEX_EDITOR -> Offset(0.56f, 0.94f)
-                DesktopApp.DECOMPILER -> Offset(0.62f, 0.94f)
-                DesktopApp.MEMORY -> Offset(0.68f, 0.94f)
+                DesktopApp.FILES -> Offset(0.35f, 0.94f)
+                DesktopApp.BROWSER -> Offset(0.42f, 0.94f)
+                DesktopApp.TERMINAL -> Offset(0.50f, 0.94f)
+                DesktopApp.SCRIPT_CONSOLE -> Offset(0.58f, 0.94f)
+                DesktopApp.MEMORY -> Offset(0.65f, 0.94f)
             }
         }
     }
@@ -347,13 +334,11 @@ fun BotDesktopScreen(
                                     windowOffset = Offset.Zero
                                     showStartMenu = false
                                     pointerTarget = when (app) {
-                                        DesktopApp.FILES -> Offset(0.32f, 0.94f)
-                                        DesktopApp.BROWSER -> Offset(0.38f, 0.94f)
-                                        DesktopApp.TERMINAL -> Offset(0.44f, 0.94f)
-                                        DesktopApp.SCRIPT_CONSOLE -> Offset(0.50f, 0.94f)
-                                        DesktopApp.HEX_EDITOR -> Offset(0.56f, 0.94f)
-                                        DesktopApp.DECOMPILER -> Offset(0.62f, 0.94f)
-                                        DesktopApp.MEMORY -> Offset(0.68f, 0.94f)
+                                        DesktopApp.FILES -> Offset(0.35f, 0.94f)
+                                        DesktopApp.BROWSER -> Offset(0.42f, 0.94f)
+                                        DesktopApp.TERMINAL -> Offset(0.50f, 0.94f)
+                                        DesktopApp.SCRIPT_CONSOLE -> Offset(0.58f, 0.94f)
+                                        DesktopApp.MEMORY -> Offset(0.65f, 0.94f)
                                     }
                                 },
                                 onToggleStartMenu = { showStartMenu = !showStartMenu },
@@ -377,21 +362,9 @@ fun BotDesktopScreen(
                                 onCloseFile = onCloseFile,
                                 onSaveFile = onSaveFile,
                                 onDeleteFile = onDeleteFile,
-                                onOpenHexFile = onOpenHexFile,
-                                onImportBinaryUri = onImportBinaryUri,
-                                onCreateEmptyHexBuffer = onCreateEmptyHexBuffer,
-                                onSaveHexBytes = onSaveHexBytes,
-                                onCloseHexFile = onCloseHexFile,
-                                onAskBotAboutHexSlice = { prompt ->
-                                    onAskBotAboutHexSlice(prompt)
+                                onAskBotAboutSnippet = { prompt ->
+                                    onAskBotAboutSnippet(prompt)
                                     onDismiss()
-                                },
-                                decompilerSource = decompilerSource,
-                                decompilerTrigger = decompilerTrigger,
-                                onOpenDecompilerWithSource = { src ->
-                                    decompilerSource = src
-                                    decompilerTrigger++
-                                    activeApp = DesktopApp.DECOMPILER
                                 },
                                 scriptSource = scriptSource,
                                 scriptLanguage = scriptLanguage,
@@ -521,11 +494,11 @@ fun BotDesktopScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "This isolated computer gives ${thread.title} its own terminal, Python & Bash script console, persistent files (Bot & Shared), a safe HTTP/HTTPS browser, Hex Editor, Decompiler, and memories.",
+                        "This isolated workspace gives ${thread.title} its own terminal, Python & Bash script console, persistent files (Bot & Shared), a safe HTTP/HTTPS browser, and memories.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "• Tap taskbar icons to open Terminal, Scripts, Browser, Files, Hex Editor, Decompiler, or Memory.\n• Drag windows by the title bar or maximize them.\n• Use 'Take control' to type commands directly or move the desktop cursor.",
+                        "• Tap taskbar icons to open Terminal, Scripts, Browser, Files, or Memory.\n• Drag windows by the title bar or maximize them.\n• Use 'Take control' to type commands directly or move the desktop cursor.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -571,15 +544,7 @@ private fun LiveDesktopFrame(
     onCloseFile: () -> Unit,
     onSaveFile: (String, String) -> Unit,
     onDeleteFile: (String) -> Unit,
-    onOpenHexFile: (String, FileScope) -> Unit,
-    onImportBinaryUri: (android.net.Uri) -> Unit,
-    onCreateEmptyHexBuffer: (String) -> Unit,
-    onSaveHexBytes: (String, ByteArray, FileScope) -> Unit,
-    onCloseHexFile: () -> Unit,
-    onAskBotAboutHexSlice: (String) -> Unit,
-    decompilerSource: String,
-    decompilerTrigger: Int,
-    onOpenDecompilerWithSource: (String) -> Unit,
+    onAskBotAboutSnippet: (String) -> Unit,
     scriptSource: String,
     scriptLanguage: String,
     scriptTrigger: Int,
@@ -642,8 +607,6 @@ private fun LiveDesktopFrame(
                         .padding(bottom = 44.dp)
                 } else {
                     val isWideApp = activeApp == DesktopApp.BROWSER ||
-                        activeApp == DesktopApp.HEX_EDITOR ||
-                        activeApp == DesktopApp.DECOMPILER ||
                         activeApp == DesktopApp.SCRIPT_CONSOLE
                     val winWidthFraction = if (isWideApp) 0.97f else 0.92f
                     val winHeightFraction = if (isWideApp) 0.90f else 0.78f
@@ -665,8 +628,6 @@ private fun LiveDesktopFrame(
                     DesktopApp.SCRIPT_CONSOLE -> "Script Console — Python & Bash"
                     DesktopApp.BROWSER -> computerState.browserResult?.title ?: "New Tab — BinnyLab Browser"
                     DesktopApp.FILES -> "Library — ${computerState.fileScope.label}"
-                    DesktopApp.HEX_EDITOR -> "Hex Editor — ${computerState.hexFile?.filePath ?: "Bytecode"}"
-                    DesktopApp.DECOMPILER -> "Pseudo-Code Decompiler"
                     DesktopApp.MEMORY -> "Memory & History"
                 }
 
@@ -700,7 +661,7 @@ private fun LiveDesktopFrame(
                             onSaveScript = onSaveFile,
                             onLoadWorkspaceScript = onLoadScriptFile,
                             onClearOutput = onClearScriptHistory,
-                            onAskBot = onAskBotAboutHexSlice
+                            onAskBot = onAskBotAboutSnippet
                         )
 
                         DesktopApp.BROWSER -> DesktopBrowserContent(
@@ -716,31 +677,7 @@ private fun LiveDesktopFrame(
                             onCloseFile = onCloseFile,
                             onSaveFile = onSaveFile,
                             onDeleteFile = onDeleteFile,
-                            onOpenInHex = { path, scope ->
-                                onOpenHexFile(path, scope)
-                                onSelectApp(DesktopApp.HEX_EDITOR)
-                            },
-                            onOpenInDecompiler = onOpenDecompilerWithSource,
                             onRunInScriptConsole = onOpenScriptsWithSource
-                        )
-
-                        DesktopApp.HEX_EDITOR -> HexEditorPanel(
-                            hexFile = computerState.hexFile,
-                            workspaceFiles = computerState.workspaceFiles,
-                            onOpenWorkspaceFile = onOpenHexFile,
-                            onImportBinaryUri = onImportBinaryUri,
-                            onCreateEmptyBuffer = onCreateEmptyHexBuffer,
-                            onSaveBytes = onSaveHexBytes,
-                            onCloseFile = onCloseHexFile,
-                            onAskBotAboutSlice = onAskBotAboutHexSlice,
-                            onSendToDecompiler = onOpenDecompilerWithSource
-                        )
-
-                        DesktopApp.DECOMPILER -> DecompilerPanel(
-                            initialSource = decompilerSource,
-                            sourceTriggerKey = decompilerTrigger,
-                            onSavePseudoCode = onSaveFile,
-                            onAskBot = onAskBotAboutHexSlice
                         )
 
                         DesktopApp.MEMORY -> DesktopMemoryContent(
@@ -806,8 +743,6 @@ private fun LiveDesktopFrame(
                                                 DesktopApp.SCRIPT_CONSOLE -> Icons.Outlined.PlayCircleOutline
                                                 DesktopApp.BROWSER -> Icons.Outlined.Apps
                                                 DesktopApp.FILES -> Icons.Outlined.Folder
-                                                DesktopApp.HEX_EDITOR -> Icons.Outlined.DataObject
-                                                DesktopApp.DECOMPILER -> Icons.Outlined.Code
                                                 DesktopApp.MEMORY -> Icons.Outlined.Memory
                                             }
                                             Icon(icon, contentDescription = null)
@@ -873,34 +808,6 @@ private fun LiveDesktopFrame(
                                 imageVector = Icons.Outlined.PlayCircleOutline,
                                 contentDescription = null,
                                 tint = Color(0xFFFFB74D),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        TaskbarIconButton(
-                            isSelected = activeApp == DesktopApp.HEX_EDITOR,
-                            contentDescription = "Hex Editor",
-                            onClick = { onSelectApp(DesktopApp.HEX_EDITOR) },
-                            modifier = Modifier.testTag("taskbar_hex_editor")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DataObject,
-                                contentDescription = null,
-                                tint = Color(0xFF80DEEA),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        TaskbarIconButton(
-                            isSelected = activeApp == DesktopApp.DECOMPILER,
-                            contentDescription = "Decompiler",
-                            onClick = { onSelectApp(DesktopApp.DECOMPILER) },
-                            modifier = Modifier.testTag("taskbar_decompiler")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Code,
-                                contentDescription = null,
-                                tint = Color(0xFF69F0AE),
                                 modifier = Modifier.size(18.dp)
                             )
                         }

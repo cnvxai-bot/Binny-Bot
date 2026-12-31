@@ -10,10 +10,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,8 +110,6 @@ fun NotificationsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttachContextSheet(
-    onPickApk: () -> Unit,
-    onPickInstalledApp: () -> Unit,
     onPickImage: () -> Unit,
     onInsertSnippet: (String) -> Unit,
     onRunTriage: () -> Unit,
@@ -136,30 +133,8 @@ fun AttachContextSheet(
             )
 
             SheetOptionRow(
-                icon = Icons.Outlined.FolderOpen,
-                title = "Pick APK File",
-                subtitle = "Inspect manifest, DEX, native ABIs, permissions & signature",
-                testTag = "attach_pick_apk_option",
-                onClick = {
-                    onDismiss()
-                    onPickApk()
-                }
-            )
-
-            SheetOptionRow(
-                icon = Icons.Outlined.Android,
-                title = "Select Installed App",
-                subtitle = "Inspect an installed launchable app on this device",
-                testTag = "attach_installed_app_option",
-                onClick = {
-                    onDismiss()
-                    onPickInstalledApp()
-                }
-            )
-
-            SheetOptionRow(
                 icon = Icons.Outlined.Image,
-                title = "Attach Disassembly / UI Screenshot",
+                title = "Attach Image or UI Screenshot",
                 subtitle = "Zero-permission Photo Picker for multimodal vision",
                 testTag = "attach_pick_image_option",
                 onClick = {
@@ -170,8 +145,8 @@ fun AttachContextSheet(
 
             SheetOptionRow(
                 icon = Icons.Outlined.AutoAwesome,
-                title = "Run Structured AI Triage",
-                subtitle = "Generate risk level, indicators & recommended bot",
+                title = "Run Structured AI Review",
+                subtitle = "Generate priority level, key findings & suggested bot",
                 testTag = "attach_run_triage_option",
                 onClick = {
                     onDismiss()
@@ -181,16 +156,36 @@ fun AttachContextSheet(
 
             SheetOptionRow(
                 icon = Icons.Outlined.Code,
-                title = "Insert Smali Bytecode Sample",
-                subtitle = "Analyze an obfuscated checkSignature() method",
+                title = "Insert Kotlin / Compose Sample",
+                subtitle = "Start with a clean state-driven Compose card snippet",
                 onClick = {
                     onDismiss()
                     onInsertSnippet(
-                        ".method private checkSignature(Landroid/content/Context;)Z\n" +
-                            "    invoke-virtual {p1}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;\n" +
-                            "    const-string v0, \"SHA-256\"\n" +
-                            "    return v0\n" +
-                            ".end method"
+                        "Review and improve this Jetpack Compose card:\n\n" +
+                            "```kotlin\n" +
+                            "@Composable\n" +
+                            "fun TaskCard(title: String, done: Boolean, onToggle: () -> Unit) {\n" +
+                            "    Card(onClick = onToggle) {\n" +
+                            "        Text(text = title)\n" +
+                            "    }\n" +
+                            "}\n" +
+                            "```"
+                    )
+                }
+            )
+
+            SheetOptionRow(
+                icon = Icons.Outlined.Description,
+                title = "Insert App Feature Spec Template",
+                subtitle = "Outline screens, state, and tests before building",
+                onClick = {
+                    onDismiss()
+                    onInsertSnippet(
+                        "Help me design and build this app feature:\n" +
+                            "- Goal:\n" +
+                            "- Target screens / UI:\n" +
+                            "- Data & state requirements:\n" +
+                            "- Acceptance checks:"
                     )
                 }
             )

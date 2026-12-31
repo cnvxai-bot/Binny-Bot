@@ -266,7 +266,7 @@ fun CreateSpecialistBotDialog(
         if (trimmedTitle.isNotEmpty()) {
             haptics.success()
             val finalPrompt = systemPrompt.trim().ifBlank {
-                "You are $trimmedTitle, a specialized app development and reverse engineering assistant in BinnyLab."
+                "You are $trimmedTitle, a helpful general chat, coding, and app-building assistant in BinnyLab."
             }
             onConfirm(
                 trimmedTitle,

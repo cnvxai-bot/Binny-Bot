@@ -114,7 +114,6 @@ internal fun BotReplyBubble(
     onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit,
     onExplainReasoning: (ChatMessage) -> Unit,
     onForwardMessage: (ChatMessage, String, String, Boolean) -> Unit,
-    onOpenCodeInDecompiler: (String) -> Unit,
     modifier: Modifier = Modifier,
     onRunCodeInConsole: ((String, String) -> Unit)? = null
 ) {
@@ -408,7 +407,6 @@ internal fun BotReplyBubble(
 
                     MarkdownContentView(
                         text = displayedText,
-                        onOpenCodeInDecompiler = onOpenCodeInDecompiler,
                         onRunCodeInConsole = onRunCodeInConsole,
                         modifier = Modifier.padding(end = 10.dp)
                     )

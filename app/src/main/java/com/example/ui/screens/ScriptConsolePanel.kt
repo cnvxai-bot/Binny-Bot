@@ -83,14 +83,14 @@ enum class ScriptLanguageOption(
         id = "python",
         label = "Python",
         shortBadge = "PY",
-        defaultPath = "scripts/analyze.py",
+        defaultPath = "scripts/app.py",
         codeLanguage = CodeLanguage.PYTHON
     ),
     BASH(
         id = "bash",
         label = "Bash",
         shortBadge = "SH",
-        defaultPath = "scripts/audit.sh",
+        defaultPath = "scripts/check.sh",
         codeLanguage = CodeLanguage.SHELL
     );
 
@@ -113,12 +113,12 @@ data class ScriptTemplate(
 val SCRIPT_STARTER_TEMPLATES: List<ScriptTemplate> = listOf(
     ScriptTemplate(
         id = "py_base64",
-        title = "Base64 Decode",
+        title = "Base64 Helper",
         language = ScriptLanguageOption.PYTHON,
-        filename = "scripts/decode_b64.py",
+        filename = "scripts/base64_helper.py",
         code = """
             import base64
-            encoded = "QmlubnlMYWIgUkUgU2FuZGJveA=="
+            encoded = "QmlubnlMYWIgQXBwIFNhbmRib3g="
             decoded = base64.b64decode(encoded)
             print("Decoded:", decoded)
             print("Length:", len(decoded))
@@ -126,41 +126,39 @@ val SCRIPT_STARTER_TEMPLATES: List<ScriptTemplate> = listOf(
     ),
     ScriptTemplate(
         id = "py_hash",
-        title = "SHA-256 & MD5 Hash",
+        title = "SHA-256 Digest",
         language = ScriptLanguageOption.PYTHON,
-        filename = "scripts/hash_payload.py",
+        filename = "scripts/hash_text.py",
         code = """
             import hashlib
-            payload = "com.example.auth.token"
+            payload = "binnylab-release-v1"
             sha = hashlib.sha256(payload).hexdigest()
             md5 = hashlib.md5(payload).hexdigest()
             print("SHA256:", sha)
             print("MD5:", md5)
-            open("scripts/hashes.txt", "w").write(sha)
+            open("scripts/checksums.txt", "w").write(sha)
         """.trimIndent()
     ),
     ScriptTemplate(
-        id = "py_xor",
-        title = "XOR Byte Probe",
+        id = "py_tasks",
+        title = "Task Checklist",
         language = ScriptLanguageOption.PYTHON,
-        filename = "scripts/xor_probe.py",
+        filename = "scripts/format_tasks.py",
         code = """
-            # Probe single-byte XOR encoded bytes (0x42 -> "hello")
-            data = [0x2a, 0x27, 0x2e, 0x2e, 0x2d]
-            key = 0x42
-            for b in data:
-                decoded = b ^ key
-                print(hex(b), "->", hex(decoded), chr(decoded))
+            tasks = ["Design screen", "Wire state", "Add tests"]
+            print("Tasks:", len(tasks))
+            for task in tasks:
+                print("-", task.upper())
         """.trimIndent()
     ),
     ScriptTemplate(
-        id = "py_ioc",
-        title = "Extract URL IOCs",
+        id = "py_urls",
+        title = "Extract URLs",
         language = ScriptLanguageOption.PYTHON,
-        filename = "scripts/extract_iocs.py",
+        filename = "scripts/extract_urls.py",
         code = """
             import re
-            sample = "API https://api.example.com/v2/auth and CDN https://cdn.example.net/cfg"
+            sample = "Docs https://developer.android.com/compose and API https://api.example.com/v1"
             urls = re.findall("https://[^ ]+", sample)
             print("Found:", len(urls))
             for u in urls:
@@ -168,13 +166,13 @@ val SCRIPT_STARTER_TEMPLATES: List<ScriptTemplate> = listOf(
         """.trimIndent()
     ),
     ScriptTemplate(
-        id = "sh_audit",
-        title = "Workspace Audit",
+        id = "sh_check",
+        title = "Workspace Check",
         language = ScriptLanguageOption.BASH,
-        filename = "scripts/audit.sh",
+        filename = "scripts/check.sh",
         code = """
-            # Audit workspace folders and write a summary log
-            echo "Scanning workspace..."
+            # Check workspace folders and write a summary log
+            echo "Checking workspace..."
             for item in notes scripts reports; do
               if [ -d "${'$'}item" ]; then
                 echo "DIR ok: ${'$'}item"
@@ -182,8 +180,8 @@ val SCRIPT_STARTER_TEMPLATES: List<ScriptTemplate> = listOf(
                 echo "DIR missing: ${'$'}item"
               fi
             done
-            echo "audit complete" > scripts/audit_log.txt
-            cat scripts/audit_log.txt
+            echo "check complete" > scripts/check_log.txt
+            cat scripts/check_log.txt
         """.trimIndent()
     )
 )

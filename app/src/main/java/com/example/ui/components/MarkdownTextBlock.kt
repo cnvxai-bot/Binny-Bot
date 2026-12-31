@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.HorizontalDivider
@@ -28,7 +30,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,20 +48,28 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.MarkdownBlock
 import com.example.domain.model.MarkdownParser
 import com.example.ui.theme.MonoCodeStyle
+import kotlinx.coroutines.delay
 import java.util.Locale
 
-private val INLINE_TOKEN_REGEX = Regex("""(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)""")
+@Composable
+private fun rememberInlineMarkdown(
+    text: String,
+    inlineCodeBg: Color,
+    inlineCodeColor: Color
+): AnnotatedString = remember(text, inlineCodeBg, inlineCodeColor) {
+    buildInlineMarkdown(text, inlineCodeBg, inlineCodeColor)
+}
 
 @Composable
 fun MarkdownContentView(
     text: String,
-    onOpenCodeInDecompiler: (String) -> Unit,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     onRunCodeInConsole: ((String, String) -> Unit)? = null
@@ -77,7 +91,7 @@ fun MarkdownContentView(
                         else -> MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                     }
                     Text(
-                        text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
+                        text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
                         style = headingStyle,
                         color = textColor,
                         modifier = Modifier.padding(top = if (index == 0) 0.dp else 4.dp)
@@ -86,10 +100,48 @@ fun MarkdownContentView(
 
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
+                        text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
                         style = MaterialTheme.typography.bodyMedium,
                         color = textColor
                     )
+                }
+
+                is MarkdownBlock.TaskItem -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = if (block.isChecked) {
+                                Icons.Outlined.CheckBox
+                            } else {
+                                Icons.Outlined.CheckBoxOutlineBlank
+                            },
+                            contentDescription = if (block.isChecked) "Completed task" else "Open task",
+                            tint = if (block.isChecked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(17.dp)
+                        )
+                        Text(
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
+                            style = if (block.isChecked) {
+                                MaterialTheme.typography.bodyMedium.copy(textDecoration = TextDecoration.LineThrough)
+                            } else {
+                                MaterialTheme.typography.bodyMedium
+                            },
+                            color = if (block.isChecked) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                textColor
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 is MarkdownBlock.BulletItem -> {
@@ -103,7 +155,7 @@ fun MarkdownContentView(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor,
                             modifier = Modifier.weight(1f)
@@ -122,7 +174,7 @@ fun MarkdownContentView(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor,
                             modifier = Modifier.weight(1f)
@@ -147,7 +199,7 @@ fun MarkdownContentView(
                                 .background(MaterialTheme.colorScheme.primary)
                         )
                         Text(
-                            text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeColor),
                             style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
@@ -168,7 +220,6 @@ fun MarkdownContentView(
                         code = block.code,
                         isClosed = block.isClosed,
                         blockIndex = index,
-                        onOpenInDecompiler = onOpenCodeInDecompiler,
                         onRunInConsole = onRunCodeInConsole
                     )
                 }
@@ -183,23 +234,43 @@ private fun MarkdownCodeBlockCard(
     code: String,
     isClosed: Boolean,
     blockIndex: Int,
-    onOpenInDecompiler: (String) -> Unit,
     onRunInConsole: ((String, String) -> Unit)? = null
 ) {
     val isDark = isSystemInDarkTheme()
     val clipboard = LocalClipboardManager.current
     val haptics = rememberWorkspaceHaptics()
+    var justCopied by remember(code) { mutableStateOf(false) }
+
+    LaunchedEffect(justCopied) {
+        if (justCopied) {
+            delay(1500L)
+            justCopied = false
+        }
+    }
+
     val codeLang = remember(languageTag) { resolveCodeLanguage(languageTag) }
     val palette = remember(isDark) { if (isDark) SyntaxPalette.Dark else SyntaxPalette.Light }
     val highlighted = remember(code, codeLang, palette) {
         SyntaxHighlighter.highlight(code, codeLang, palette)
     }
+    val lineCount = remember(code) {
+        if (code.isEmpty()) 0 else code.count { it == '\n' } + 1
+    }
 
     val cardBg = if (isDark) Color(0xFF0D1117) else Color(0xFFF6F8FA)
     val headerBg = if (isDark) Color(0xFF161B22) else Color(0xFFEBEEF2)
     val defaultCodeFg = if (isDark) Color(0xFFE6EDF3) else Color(0xFF1F2328)
-    val badgeLabel = languageTag?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
-        ?: codeLang.label.uppercase(Locale.ROOT)
+    val badgeLabel = remember(languageTag, codeLang) {
+        languageTag?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+            ?: codeLang.label.uppercase(Locale.ROOT)
+    }
+    val headerText = if (!isClosed) {
+        "$badgeLabel · streaming…"
+    } else if (lineCount > 1) {
+        "$badgeLabel · $lineCount lines"
+    } else {
+        badgeLabel
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -222,7 +293,7 @@ private fun MarkdownCodeBlockCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (isClosed) badgeLabel else "$badgeLabel · streaming…",
+                    text = headerText,
                     style = MonoCodeStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -266,47 +337,18 @@ private fun MarkdownCodeBlockCard(
                         }
                     }
 
-                    Surface(
-                        onClick = {
-                            haptics.tap()
-                            onOpenInDecompiler(code)
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("code_block_decompiler_button_$blockIndex")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Code,
-                                contentDescription = "Open code block in Decompiler",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "Decompiler",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-
                     IconButton(
                         onClick = {
                             haptics.selectionTick()
                             clipboard.setText(AnnotatedString(code))
+                            justCopied = true
                         },
                         modifier = Modifier.testTag("code_block_copy_button_$blockIndex")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy code",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = if (justCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = if (justCopied) "Copied" else "Copy code",
+                            tint = if (justCopied) Color(0xFF3FB950) else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -334,8 +376,7 @@ private fun resolveCodeLanguage(tag: String?): CodeLanguage {
     val norm = tag?.trim()?.lowercase(Locale.ROOT).orEmpty()
     return when (norm) {
         "kt", "kotlin", "kts" -> CodeLanguage.KOTLIN
-        "java", "js", "javascript", "ts", "typescript", "frida" -> CodeLanguage.JAVA
-        "smali", "dex" -> CodeLanguage.SMALI
+        "java", "js", "javascript", "ts", "typescript" -> CodeLanguage.JAVA
         "json", "jsonl" -> CodeLanguage.JSON
         "xml", "html", "svg", "manifest" -> CodeLanguage.XML
         "sh", "bash", "zsh", "shell", "console" -> CodeLanguage.SHELL
@@ -346,47 +387,96 @@ private fun resolveCodeLanguage(tag: String?): CodeLanguage {
     }
 }
 
-private fun buildInlineMarkdown(
+/**
+ * Single-pass index-based inline markdown scanner (zero regex allocation/backtracking).
+ * Supports `inline code`, **bold**, *italic*, and ~~strikethrough~~.
+ */
+internal fun buildInlineMarkdown(
     text: String,
     inlineCodeBg: Color,
     inlineCodeColor: Color
-): AnnotatedString = buildAnnotatedString {
-    var cursor = 0
-    INLINE_TOKEN_REGEX.findAll(text).forEach { match ->
-        if (match.range.first > cursor) {
-            append(text.substring(cursor, match.range.first))
-        }
-        val token = match.value
-        when {
-            token.startsWith("`") && token.endsWith("`") && token.length >= 2 -> {
-                val start = length
-                append(token.substring(1, token.length - 1))
-                addStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.5.sp,
-                        background = inlineCodeBg,
-                        color = inlineCodeColor
-                    ),
-                    start,
-                    length
-                )
-            }
-            token.startsWith("**") && token.endsWith("**") && token.length >= 4 -> {
-                val start = length
-                append(token.substring(2, token.length - 2))
-                addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, length)
-            }
-            token.startsWith("*") && token.endsWith("*") && token.length >= 2 -> {
-                val start = length
-                append(token.substring(1, token.length - 1))
-                addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
-            }
-            else -> append(token)
-        }
-        cursor = match.range.last + 1
+): AnnotatedString {
+    if (text.indexOf('`') < 0 && text.indexOf('*') < 0 && text.indexOf('~') < 0) {
+        return AnnotatedString(text)
     }
-    if (cursor < text.length) {
-        append(text.substring(cursor))
+    val codeStyle = SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 12.5.sp,
+        background = inlineCodeBg,
+        color = inlineCodeColor
+    )
+    val boldStyle = SpanStyle(fontWeight = FontWeight.Bold)
+    val italicStyle = SpanStyle(fontStyle = FontStyle.Italic)
+    val strikeStyle = SpanStyle(textDecoration = TextDecoration.LineThrough)
+
+    return buildAnnotatedString {
+        val len = text.length
+        var i = 0
+        var plainStart = 0
+        while (i < len) {
+            val ch = text[i]
+            when {
+                ch == '`' -> {
+                    val close = text.indexOf('`', i + 1)
+                    val nl = text.indexOf('\n', i + 1)
+                    if (close > i + 1 && (nl < 0 || close < nl)) {
+                        if (i > plainStart) append(text.substring(plainStart, i))
+                        val start = length
+                        append(text.substring(i + 1, close))
+                        addStyle(codeStyle, start, length)
+                        i = close + 1
+                        plainStart = i
+                    } else {
+                        i++
+                    }
+                }
+                ch == '*' && i + 1 < len && text[i + 1] == '*' -> {
+                    val close = text.indexOf("**", i + 2)
+                    val nl = text.indexOf('\n', i + 2)
+                    if (close > i + 2 && (nl < 0 || close < nl)) {
+                        if (i > plainStart) append(text.substring(plainStart, i))
+                        val start = length
+                        append(text.substring(i + 2, close))
+                        addStyle(boldStyle, start, length)
+                        i = close + 2
+                        plainStart = i
+                    } else {
+                        i++
+                    }
+                }
+                ch == '*' -> {
+                    val close = text.indexOf('*', i + 1)
+                    val nl = text.indexOf('\n', i + 1)
+                    if (close > i + 1 && (nl < 0 || close < nl)) {
+                        if (i > plainStart) append(text.substring(plainStart, i))
+                        val start = length
+                        append(text.substring(i + 1, close))
+                        addStyle(italicStyle, start, length)
+                        i = close + 1
+                        plainStart = i
+                    } else {
+                        i++
+                    }
+                }
+                ch == '~' && i + 1 < len && text[i + 1] == '~' -> {
+                    val close = text.indexOf("~~", i + 2)
+                    val nl = text.indexOf('\n', i + 2)
+                    if (close > i + 2 && (nl < 0 || close < nl)) {
+                        if (i > plainStart) append(text.substring(plainStart, i))
+                        val start = length
+                        append(text.substring(i + 2, close))
+                        addStyle(strikeStyle, start, length)
+                        i = close + 2
+                        plainStart = i
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        if (plainStart < len) {
+            append(text.substring(plainStart))
+        }
     }
 }

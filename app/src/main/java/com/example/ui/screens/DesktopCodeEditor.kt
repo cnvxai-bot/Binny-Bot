@@ -23,8 +23,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.WrapText
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Save
@@ -69,8 +67,6 @@ internal fun DesktopCodeEditorView(
     onBack: () -> Unit,
     onSave: (String, String) -> Unit,
     onDelete: (String) -> Unit,
-    onOpenInHex: (String, FileScope) -> Unit,
-    onOpenInDecompiler: (String) -> Unit,
     onRunInScriptConsole: (String, String) -> Unit = { _, _ -> }
 ) {
     val editorKey = "${creatingNew}_${openFilePath.orEmpty()}"
@@ -157,28 +153,6 @@ internal fun DesktopCodeEditorView(
                     }
                 }
                 IconButton(
-                    onClick = { onOpenInDecompiler(draftContent) },
-                    modifier = Modifier.testTag("code_editor_decompiler_button")
-                ) {
-                    Icon(
-                        Icons.Outlined.Code,
-                        contentDescription = "Open in Decompiler",
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { onOpenInHex(openFilePath, fileScope) },
-                    modifier = Modifier.testTag("code_editor_hex_button")
-                ) {
-                    Icon(
-                        Icons.Outlined.DataObject,
-                        contentDescription = "Open in Hex Editor",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
                     onClick = { onDelete(openFilePath) },
                     modifier = Modifier.testTag("code_editor_delete_button")
                 ) {
@@ -214,7 +188,7 @@ internal fun DesktopCodeEditorView(
             OutlinedTextField(
                 value = draftPath,
                 onValueChange = { draftPath = it },
-                label = { Text("Path (e.g. scripts/hook.js, notes/recon.kt)") },
+                label = { Text("Path (e.g. scripts/app.py, notes/plan.md)") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()

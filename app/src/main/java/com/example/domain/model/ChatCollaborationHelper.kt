@@ -36,57 +36,57 @@ object ChatCollaborationHelper {
 
     val BUILTIN_SLASH_COMMANDS: List<SlashCommandItem> = listOf(
         SlashCommandItem(
-            command = "/triage",
-            title = "Structured Triage",
-            description = "Run AI risk, entry-point, and specialist routing triage",
+            command = "/review",
+            title = "Structured Review",
+            description = "Run AI summary, key findings, and specialist routing review",
             action = SlashCommandAction.RUN_TRIAGE
         ),
         SlashCommandItem(
-            command = "/permissions",
-            title = "Audit Permissions",
-            description = "Review Android manifest permissions and exported components",
-            templatePrompt = "Audit all Android permissions, exported activities, services, receivers, and content providers. Highlight over-privileged entries and deep-link risks."
+            command = "/explain",
+            title = "Explain Code",
+            description = "Break down code clearly step by step with examples",
+            templatePrompt = "Explain the following code step by step, including data flow, edge cases, and key design choices:\n\n"
         ),
         SlashCommandItem(
-            command = "/crypto",
-            title = "Locate Crypto & Keys",
-            description = "Spot hashing, ciphers, keystores, and hardcoded secrets",
-            templatePrompt = "Inspect this code or APK context for cryptographic APIs (Cipher, MessageDigest, KeyStore, Mac), IV/salt handling, hardcoded keys, and certificate pinning."
+            command = "/refactor",
+            title = "Refactor & Clean Up",
+            description = "Simplify code, improve naming, and remove duplication",
+            templatePrompt = "Refactor the code below for clarity, modularity, and maintainability while preserving its exact behavior:\n\n"
         ),
         SlashCommandItem(
-            command = "/frida",
-            title = "Generate Frida Hook",
-            description = "Draft a safe diagnostic Frida script for method tracing",
-            templatePrompt = "Write a clean Frida JavaScript hook template to trace inputs, return values, and call stacks for the target class/method below:\n\nTarget: "
+            command = "/build",
+            title = "Plan App Feature",
+            description = "Turn an idea into a screen flow, data model, and build plan",
+            templatePrompt = "Create a practical app-building plan for this feature covering UI screens, state/data model, edge cases, and implementation milestones:\n\nFeature: "
         ),
         SlashCommandItem(
-            command = "/smali",
-            title = "Explain Smali Method",
-            description = "Convert Smali bytecode into readable pseudocode and notes",
-            templatePrompt = "Decompile and explain the following Smali snippet step by step, mapping registers (v*/p*), control flow, and suspicious calls:\n\n"
+            command = "/ui",
+            title = "Jetpack Compose UI",
+            description = "Draft a polished Material 3 Compose screen or component",
+            templatePrompt = "Design and write a clean Material 3 Jetpack Compose component with accessible touch targets, light/dark theming, and smooth states for:\n\n"
         ),
         SlashCommandItem(
-            command = "/strings",
-            title = "Analyze Strings & URLs",
-            description = "Extract endpoints, flags, package names, and obfuscated text",
-            templatePrompt = "Analyze these extracted strings for API endpoints, feature flags, debug routes, auth tokens, and possible XOR/Base64 obfuscation:\n\n"
+            command = "/debug",
+            title = "Debug Issue",
+            description = "Find the root cause of a bug, error log, or build failure",
+            templatePrompt = "Diagnose the root cause and propose the minimal verified fix for this error or unexpected behavior:\n\n"
         ),
         SlashCommandItem(
-            command = "/manifest",
-            title = "Manifest Checklist",
-            description = "Produce a security & architecture summary of AndroidManifest",
-            templatePrompt = "Review the AndroidManifest summary and list: (1) min/target SDK notes, (2) backup/debuggable flags, (3) networkSecurityConfig issues, and (4) highest-value entry points."
+            command = "/tests",
+            title = "Write Unit Tests",
+            description = "Generate focused unit tests covering happy path and edge cases",
+            templatePrompt = "Write clean unit tests (covering happy path, boundary conditions, and error cases) for the following code:\n\n"
         ),
         SlashCommandItem(
             command = "/summarize",
-            title = "Summarize Findings",
+            title = "Summarize Thread",
             description = "Condense the thread into a concise action checklist",
-            templatePrompt = "Summarize all confirmed findings in this thread into a structured brief with: Key Facts, Open Questions, Artifacts/Files, and Recommended Next Steps."
+            templatePrompt = "Summarize the key points in this thread into a structured brief with: Summary, Decisions, Open Questions, and Recommended Next Steps."
         ),
         SlashCommandItem(
             command = "/desktop",
             title = "Open Bot Desktop",
-            description = "Jump straight to terminal, files, hex editor, and decompiler",
+            description = "Jump straight to terminal, scripts, files, and browser",
             action = SlashCommandAction.OPEN_DESKTOP
         ),
         SlashCommandItem(

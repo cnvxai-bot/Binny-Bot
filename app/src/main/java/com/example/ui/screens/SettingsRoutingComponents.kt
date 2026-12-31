@@ -155,7 +155,7 @@ internal fun BotRoutingSectionCard(
                     OutlinedTextField(
                         value = newSectionName,
                         onValueChange = { newSectionName = it },
-                        placeholder = { Text("New section (e.g. Malware Lab)") },
+                        placeholder = { Text("New section (e.g. Design Studio)") },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -552,7 +552,7 @@ fun EditSectionWorkflowDialog(
                         value = descriptionDraft,
                         onValueChange = { descriptionDraft = it },
                         label = { Text("Purpose / Summary") },
-                        placeholder = { Text("e.g. Unpack DEX & trace native JNI hooks") },
+                        placeholder = { Text("e.g. Build Compose UI & write unit tests") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -562,7 +562,7 @@ fun EditSectionWorkflowDialog(
                         value = directiveDraft,
                         onValueChange = { directiveDraft = it },
                         label = { Text("Workflow Directive (Injected to Bots)") },
-                        placeholder = { Text("e.g. Always verify SHA-256 and document exported symbols in /shared.") },
+                        placeholder = { Text("e.g. Keep functions small and document architecture decisions in /shared.") },
                         minLines = 2,
                         maxLines = 5,
                         modifier = Modifier

@@ -97,9 +97,26 @@ class WorkspaceRepository(
         dao.observeToolLogs(threadId).map { list -> list.map { it.toDomain() } }
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
+        val hadLegacyGroup = dao.getThreadById("reverse-engineering") != null
+        val hadLegacySmali = dao.getThreadById("smali") != null
+        if (hadLegacyGroup || hadLegacySmali) {
+            dao.deleteThreadById("reverse-engineering")
+            dao.deleteThreadById("smali")
+            val seedThreads = WorkspaceSeedData.initialThreads()
+            val seedMessages = WorkspaceSeedData.initialMessages()
+            val missingThreads = seedThreads.filter { dao.getThreadById(it.id) == null }
+            if (missingThreads.isNotEmpty()) {
+                dao.insertThreads(missingThreads)
+                val missingIds = missingThreads.map { it.id }.toSet()
+                dao.insertMessages(seedMessages.filter { it.threadId in missingIds })
+            }
+        }
         if (dao.getThreadCount() == 0) {
             dao.insertThreads(WorkspaceSeedData.initialThreads())
             dao.insertMessages(WorkspaceSeedData.initialMessages())
+        }
+        if (dao.getEndpointById("local-frida-bridge") != null) {
+            dao.deleteEndpointById("local-frida-bridge")
         }
         if (dao.getEndpointCount() == 0) {
             dao.insertEndpoints(WorkspaceSeedData.initialEndpoints())
@@ -481,6 +498,10 @@ class WorkspaceRepository(
                 sectionWorkflow = activeWorkflow
             )
 
+            var lastEmitNs = 0L
+            var lastStatus: String? = null
+            val minEmitIntervalNs = 24_000_000L // ~41fps max during rapid token streaming
+
             val rawReply = invokeModelStream(
                 systemInstruction = augmentedSystem,
                 history = historySnapshot,
@@ -489,12 +510,21 @@ class WorkspaceRepository(
                 modelTier = modelTier,
                 activeOpenAiEndpoint = activeOpenAiEndpoint,
                 onPartialText = { partial ->
+                    val nowNs = System.nanoTime()
+                    if (lastEmitNs != 0L && nowNs - lastEmitNs < minEmitIntervalNs) {
+                        return@invokeModelStream
+                    }
                     val toolStripped = AgentToolProtocol.stripToolCallTags(partial)
                     val parsed = MessageThinkingHelper.extractThinkingFromRaw(toolStripped)
-                    when {
-                        parsed.visibleContent.isNotEmpty() -> onStreamingUpdate(parsed.visibleContent, null)
-                        parsed.isInsideUnclosedThink -> onStreamingUpdate("", "Reasoning…")
-                        else -> onStreamingUpdate("", "Preparing tool action…")
+                    val nextStatus = when {
+                        parsed.visibleContent.isNotEmpty() -> null
+                        parsed.isInsideUnclosedThink -> "Reasoning…"
+                        else -> "Preparing tool action…"
+                    }
+                    if (nextStatus != lastStatus || parsed.visibleContent.isNotEmpty() || lastEmitNs == 0L) {
+                        lastEmitNs = nowNs
+                        lastStatus = nextStatus
+                        onStreamingUpdate(parsed.visibleContent, nextStatus)
                     }
                 }
             )
@@ -654,7 +684,7 @@ class WorkspaceRepository(
         val systemInstruction = when (mode) {
             BotReplyTransformMode.ENHANCE, BotReplyTransformMode.REFINE ->
                 "You are enhancing an existing assistant reply for ${thread.title}. " +
-                    "Elevate technical accuracy, actionable depth, Markdown structure, and code clarity while preserving all facts, offsets, commands, and symbols. " +
+                    "Elevate technical accuracy, actionable depth, Markdown structure, and code clarity while preserving all facts, commands, and symbols. " +
                     "Return only the enhanced reply text with no meta-commentary."
             BotReplyTransformMode.PLAN ->
                 "Convert the provided assistant reply into a concise, actionable step-by-step execution plan for ${thread.title}. " +
@@ -1211,12 +1241,12 @@ class WorkspaceRepository(
         }
 
         val formattedCard = buildString {
-            appendLine("Risk: ${result.riskLevel}  •  Suggested Lead: ${result.recommendedBot}")
+            appendLine("Priority: ${result.riskLevel}  •  Suggested Lead: ${result.recommendedBot}")
             appendLine()
             appendLine(result.summary)
             if (result.indicators.isNotEmpty()) {
                 appendLine()
-                appendLine("Indicators:")
+                appendLine("Findings:")
                 result.indicators.forEach { appendLine("• $it") }
             }
             if (result.nextSteps.isNotEmpty()) {
@@ -1227,9 +1257,9 @@ class WorkspaceRepository(
         }.trim()
 
         val cardTitle = if (usingOpenAi) {
-            "Triage (${activeOpenAiEndpoint!!.modelName})"
+            "Review (${activeOpenAiEndpoint!!.modelName})"
         } else {
-            "Gemini Triage"
+            "Gemini Review"
         }
 
         val cardMessage = ChatMessage(
@@ -1242,7 +1272,7 @@ class WorkspaceRepository(
             createdAt = System.currentTimeMillis()
         )
         dao.insertMessage(cardMessage.toEntity())
-        dao.updateThreadPreview(thread.id, "Triage: ${result.riskLevel}", formatCurrentTime())
+        dao.updateThreadPreview(thread.id, "Review: ${result.riskLevel}", formatCurrentTime())
         return result
     }
 
@@ -1319,13 +1349,14 @@ class WorkspaceRepository(
     private fun looksLikeCodeOrCommand(text: String): Boolean {
         val trimmed = text.trim()
         return trimmed.startsWith("npm ") ||
-            trimmed.startsWith("adb ") ||
-            trimmed.startsWith("frida") ||
-            trimmed.startsWith("apktool") ||
-            trimmed.startsWith("jadx") ||
-            trimmed.startsWith(".") ||
-            trimmed.contains("invoke-") ||
-            trimmed.contains("const-string") ||
+            trimmed.startsWith("git ") ||
+            trimmed.startsWith("python") ||
+            trimmed.startsWith("gradle") ||
+            trimmed.startsWith("./") ||
+            trimmed.startsWith("fun ") ||
+            trimmed.startsWith("class ") ||
+            trimmed.startsWith("def ") ||
+            trimmed.startsWith("const ") ||
             trimmed.contains("\n")
     }
 

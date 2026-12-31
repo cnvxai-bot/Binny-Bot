@@ -320,7 +320,7 @@ fun DelegateTaskDialog(
                     OutlinedTextField(
                         value = taskText,
                         onValueChange = { taskText = it },
-                        placeholder = { Text("Describe the sub-task or binary artifact to inspect…") },
+                        placeholder = { Text("Describe the coding task, feature spec, or question…") },
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier

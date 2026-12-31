@@ -23,7 +23,7 @@ private val Context.workspacePrefsDataStore: DataStore<Preferences> by preferenc
 )
 
 data class WorkspacePreferences(
-    val activeThreadId: String = "reverse-engineering",
+    val activeThreadId: String = "app-studio",
     val isFocusMode: Boolean = false,
     val preferredModelTier: GeminiModelTier = GeminiModelTier.HYDROGEN_BALANCED,
     val activeOpenAiEndpointId: String? = null,
@@ -64,7 +64,7 @@ class PreferencesRepository(private val context: Context) {
         val tier = runCatching { GeminiModelTier.valueOf(tierName) }
             .getOrDefault(GeminiModelTier.HYDROGEN_BALANCED)
         WorkspacePreferences(
-            activeThreadId = prefs[Keys.ACTIVE_THREAD_ID] ?: "reverse-engineering",
+            activeThreadId = prefs[Keys.ACTIVE_THREAD_ID] ?: "app-studio",
             isFocusMode = prefs[Keys.IS_FOCUS_MODE] ?: false,
             preferredModelTier = tier,
             activeOpenAiEndpointId = prefs[Keys.ACTIVE_OPENAI_ENDPOINT_ID]?.takeIf { it.isNotBlank() },

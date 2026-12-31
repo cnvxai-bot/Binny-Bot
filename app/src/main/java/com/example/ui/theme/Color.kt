@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Core Palette matching the Reverse Engineering Workspace design
+// Core Palette matching the AI Chat, Coding & App Building Workspace design
 val PrimaryCrimson = Color(0xFFFF3B4E)
 val OnPrimaryDark = Color(0xFF1A1A1E)
 val PrimaryContainerDark = Color(0xFF3B151A)

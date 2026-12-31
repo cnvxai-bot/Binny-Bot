@@ -1,10 +1,10 @@
 <resources>
     <string name="app_name">BinnyLab</string>
-    <string name="workspace_title">Workspace — Reverse Engineering</string>
+    <string name="workspace_title">Workspace — Chat, Coding &amp; Apps</string>
     <string name="focused_chat_title">Focused Chat</string>
     <string name="search_bots_placeholder">Search bots &amp; chats…</string>
     <string name="no_messages_yet">No messages yet</string>
-    <string name="no_messages_in_thread">No messages in %1$s yet. Ask a question or paste bytecode to begin.</string>
+    <string name="no_messages_in_thread">No messages in %1$s yet. Ask a question, share code, or plan an app feature to begin.</string>
     <string name="today_timestamp">Today 10:17</string>
     <string name="composer_placeholder">%1$s…</string>
     <string name="cd_open_focus_mode">Open focus mode</string>
@@ -16,12 +16,12 @@
     <string name="cd_open_menu">Show bot list</string>
     <string name="cd_open_settings">Open workspace and endpoint settings</string>
     <string name="cd_open_computer">Open bot computer, files, browser, and memory</string>
-    <string name="cd_attach_context">Attach snippet or image</string>
-    <string name="cd_analyze_structured">Run structured AI triage</string>
+    <string name="cd_attach_context">Attach image or prompt template</string>
+    <string name="cd_analyze_structured">Run structured AI review</string>
     <string name="cd_send_message">Send message</string>
     <string name="cd_back">Navigate back</string>
-    <string name="crew_overview_title">BINNY Specialist Crew</string>
-    <string name="crew_overview_subtitle">Select a specialist or launch a targeted reverse-engineering session</string>
+    <string name="crew_overview_title">AI Specialist Crew</string>
+    <string name="crew_overview_subtitle">Select a specialist for general chat, coding, or app-building tasks</string>
     <string name="settings_title">Workspace &amp; Endpoints</string>
     <string name="settings_model_section">Active AI Engine</string>
     <string name="settings_endpoint_section">OpenAI-Compatible &amp; Bridge Endpoints</string>
@@ -31,24 +31,13 @@
     <string name="btn_details">Details</string>
     <string name="btn_clear_chat">Clear Thread History</string>
     <string name="btn_create_bot">Create Specialist</string>
-    <string name="installed_apps_title">Installed Apps</string>
-    <string name="installed_apps_subtitle">Inspect base APK metadata read-only</string>
-    <string name="installed_apps_search_placeholder">Filter by app name or package…</string>
-    <string name="installed_apps_include_system">System apps</string>
-    <string name="installed_apps_loading">Scanning launchable apps…</string>
-    <string name="installed_apps_no_matches">No matching apps found.</string>
-    <string name="installed_apps_empty">No launchable apps available.</string>
-    <string name="apk_inspecting_label">Inspecting APK metadata…</string>
-    <string name="cd_refresh_installed_apps">Refresh installed apps</string>
-    <string name="cd_clear_search">Clear search</string>
-    <string name="cd_remove_attached_apk">Remove attached APK</string>
     <string name="menu_new_bot">New Bot</string>
     <string name="menu_browse_team_bots">Browse Team Bots</string>
     <string name="create_bot_title">Create Agent</string>
     <string name="create_bot_name_label">Name</string>
     <string name="create_bot_name_placeholder">Give your agent a name</string>
     <string name="create_bot_prompt_label">System Prompt</string>
-    <string name="create_bot_prompt_placeholder">Describe what this agent specializes in (e.g. Smali tracing, Compose UI)</string>
+    <string name="create_bot_prompt_placeholder">Describe what this agent specializes in (e.g. Kotlin, Compose UI, writing, planning)</string>
     <string name="create_bot_style_label">Style</string>
     <string name="create_bot_style_plush">Plush</string>
     <string name="create_bot_style_flat">Flat</string>
@@ -84,9 +73,9 @@
     <string name="empty_endpoint_label">Endpoint:</string>
     <string name="empty_endpoint_custom_hint">Custom bot endpoint active · Tap to change</string>
     <string name="empty_endpoint_gemini_hint">%1$s active · Tap to change</string>
-    <string name="section_reverse_engineering">Reverse Engineering</string>
-    <string name="section_feature_reconstruction">Feature Reconstruction</string>
-    <string name="section_clean_room">Clean-room</string>
+    <string name="section_general_chat">General Chat</string>
+    <string name="section_coding">Coding</string>
+    <string name="section_app_building">App Building</string>
     <string name="section_unassigned">Unassigned</string>
     <string name="section_add_button">Section</string>
     <string name="section_add_dialog_title">Create New Section</string>
@@ -102,7 +91,7 @@
     <string name="menu_bot_profile">Bot Profile</string>
     <string name="menu_live_computer">Live Computer</string>
     <string name="menu_settings">Settings</string>
-    <string name="menu_structured_triage">Structured Triage</string>
+    <string name="menu_structured_triage">Structured Review</string>
     <string name="menu_clear_thread">Clear Chat History</string>
     <string name="cd_toggle_sidebar">Toggle sidebar</string>
     <string name="cd_more_chat_options">More chat options</string>
@@ -137,6 +126,6 @@
     <string name="script_console_load">Load</string>
     <string name="script_console_clear_output">Clear output</string>
     <string name="script_console_ask_bot">Send script and output to bot</string>
-    <string name="script_console_hint">Sandboxed Python subset (base64, hashlib, re, open) &amp; Bash (loops, conditionals, shell).</string>
+    <string name="script_console_hint">Sandboxed Python subset (json, re, math, base64, hashlib, open) &amp; Bash (loops, conditionals, shell).</string>
     <string name="cd_run_code_in_console">Run script in Bot Desktop console</string>
 </resources>

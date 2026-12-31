@@ -23,39 +23,39 @@ class MessageThinkingAndSseTest {
         assertFalse(plain.isInsideUnclosedThink)
 
         val closed = MessageThinkingHelper.extractThinkingFromRaw(
-            "<think>Check JNI exports first.\nVerify symbol hash.</think>\nFound 2 JNI bindings."
+            "<think>Check state hoisting first.\nVerify UI recomposition.</think>\nFound 2 Compose state issues."
         )
-        assertEquals("Found 2 JNI bindings.", closed.visibleContent)
-        assertEquals("Check JNI exports first.\nVerify symbol hash.", closed.thinkingText)
+        assertEquals("Found 2 Compose state issues.", closed.visibleContent)
+        assertEquals("Check state hoisting first.\nVerify UI recomposition.", closed.thinkingText)
         assertFalse(closed.isInsideUnclosedThink)
 
         val unclosed = MessageThinkingHelper.extractThinkingFromRaw(
-            "<think>Still tracing RegisterNatives"
+            "<think>Still drafting repository contract"
         )
         assertEquals("", unclosed.visibleContent)
-        assertEquals("Still tracing RegisterNatives", unclosed.thinkingText)
+        assertEquals("Still drafting repository contract", unclosed.thinkingText)
         assertTrue(unclosed.isInsideUnclosedThink)
     }
 
     @Test
     fun thinkingActionLabel_roundTripsCleanly() {
-        val encoded = MessageThinkingHelper.encodeThinkingAction("Step 1: parse DEX header")
-        assertEquals("THINK:Step 1: parse DEX header", encoded)
-        assertEquals("Step 1: parse DEX header", MessageThinkingHelper.decodeThinkingAction(encoded))
+        val encoded = MessageThinkingHelper.encodeThinkingAction("Step 1: design Compose layout")
+        assertEquals("THINK:Step 1: design Compose layout", encoded)
+        assertEquals("Step 1: design Compose layout", MessageThinkingHelper.decodeThinkingAction(encoded))
         assertNull(MessageThinkingHelper.decodeThinkingAction("OPEN_BOT:abc"))
         assertNull(MessageThinkingHelper.encodeThinkingAction("   "))
     }
 
     @Test
     fun openAiSseEvent_capturesReasoningAndContentDeltas() {
-        val reasoningLine = """data: {"choices":[{"delta":{"reasoning_content":"Inspecting ELF"}}]}"""
+        val reasoningLine = """data: {"choices":[{"delta":{"reasoning_content":"Reviewing layout"}}]}"""
         val reasoningEvent = OpenAiCompatibleService.parseSseEvent(reasoningLine)
-        assertEquals("Inspecting ELF", reasoningEvent?.reasoningDelta)
+        assertEquals("Reviewing layout", reasoningEvent?.reasoningDelta)
         assertNull(reasoningEvent?.contentDelta)
 
-        val contentLine = """data: {"choices":[{"delta":{"content":"Entry point is 0x1040."}}]}"""
+        val contentLine = """data: {"choices":[{"delta":{"content":"Use Scaffold with padding."}}]}"""
         val contentEvent = OpenAiCompatibleService.parseSseEvent(contentLine)
-        assertEquals("Entry point is 0x1040.", contentEvent?.contentDelta)
+        assertEquals("Use Scaffold with padding.", contentEvent?.contentDelta)
         assertNull(contentEvent?.reasoningDelta)
 
         val doneEvent = OpenAiCompatibleService.parseSseEvent("data: [DONE]")
