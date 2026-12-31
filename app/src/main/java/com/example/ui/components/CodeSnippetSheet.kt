@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Download
@@ -377,7 +378,7 @@ fun CodeSnippetInspectorSheet(
                         haptics.selectionTick()
                         selectedTab = 0
                     },
-                    label = { Text("Syntax Preview") },
+                    label = { Text("Preview") },
                     leadingIcon = {
                         Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
@@ -390,6 +391,20 @@ fun CodeSnippetInspectorSheet(
                     onClick = {
                         haptics.selectionTick()
                         selectedTab = 1
+                    },
+                    label = { Text("Code Diff") },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("snippet_tab_diff")
+                )
+                FilterChip(
+                    selected = selectedTab == 2,
+                    onClick = {
+                        haptics.selectionTick()
+                        selectedTab = 2
                     },
                     label = { Text("Reverse Engineer") },
                     leadingIcon = {
@@ -601,6 +616,77 @@ fun CodeSnippetInspectorSheet(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                } else if (tab == 1) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 200.dp, max = 380.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Unified Diff & Change Inspector",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = "+${report.lineCount} lines",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                snippet.code.lines().forEachIndexed { idx, line ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                if (idx % 2 == 0) Color(0x123FB950) else Color.Transparent,
+                                                RoundedCornerShape(4.dp)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "+${idx + 1}",
+                                            style = MonoCodeStyle.copy(fontSize = 11.sp),
+                                            color = Color(0xFF3FB950),
+                                            modifier = Modifier.width(28.dp)
+                                        )
+                                        Text(
+                                            text = line,
+                                            style = MonoCodeStyle.copy(fontSize = 11.5.sp),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

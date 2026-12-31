@@ -1815,6 +1815,60 @@ class WorkspaceRepository(
             trimmed.contains("\n")
     }
 
+    suspend fun importWorkspaceBackup(jsonString: String) = withContext(Dispatchers.IO) {
+        val root = org.json.JSONObject(jsonString)
+        val threadsArr = root.optJSONArray("threads")
+        if (threadsArr != null) {
+            val entities = mutableListOf<com.example.data.local.BotThreadEntity>()
+            for (i in 0 until threadsArr.length()) {
+                val obj = threadsArr.getJSONObject(i)
+                val thread = BotThread(
+                    id = obj.optString("id", UUID.randomUUID().toString()),
+                    title = obj.optString("title", "Imported Bot"),
+                    roleLabel = obj.optString("roleLabel", "Developer"),
+                    avatarShape = BotAvatarShape.CIRCLE,
+                    accentHex = obj.optLong("accentHex", 0xFF3B82F6),
+                    isFeatured = false,
+                    isGroup = false,
+                    systemInstruction = obj.optString("systemInstruction", obj.optString("systemPrompt", "")),
+                    timestampLabel = "Imported",
+                    lastPreview = "",
+                    sortOrder = 0,
+                    avatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH,
+                    assignedSection = obj.optString("assignedSection", obj.optString("sectionName", "General")),
+                    assignedEndpointId = obj.optString("assignedEndpointId").takeIf { !it.isNullOrBlank() }
+                )
+                entities.add(thread.toEntity())
+            }
+            if (entities.isNotEmpty()) {
+                dao.insertThreads(entities)
+            }
+        }
+        val endpointsArr = root.optJSONArray("endpoints")
+        if (endpointsArr != null) {
+            for (i in 0 until endpointsArr.length()) {
+                val obj = endpointsArr.getJSONObject(i)
+                val endpoint = EndpointConfig(
+                    id = obj.optString("id", UUID.randomUUID().toString()),
+                    name = obj.optString("name", "Imported Endpoint"),
+                    baseUrl = obj.optString("baseUrl", ""),
+                    modelName = obj.optString("modelName", "gpt-4"),
+                    type = EndpointType.valueOf(obj.optString("type", "OPENAI_COMPATIBLE")),
+                    timeoutMs = obj.optLong("timeoutMs", 30000L).toInt(),
+                    headerKey = obj.optString("headerKey", ""),
+                    isEnabled = obj.optBoolean("isEnabled", true)
+                )
+                saveEndpoint(endpoint)
+            }
+        }
+        val sectionsArr = root.optJSONArray("customSections")
+        if (sectionsArr != null) {
+            for (i in 0 until sectionsArr.length()) {
+                addCustomSection(sectionsArr.getString(i))
+            }
+        }
+    }
+
     private fun formatCurrentTime(): String =
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 

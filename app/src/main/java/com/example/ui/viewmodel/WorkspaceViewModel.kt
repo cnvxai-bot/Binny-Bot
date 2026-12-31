@@ -2348,6 +2348,35 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun exportWorkspaceJson(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val state = uiState.value
+            val exportMap = mapOf(
+                "version" to 1,
+                "exportedAt" to System.currentTimeMillis(),
+                "threads" to state.threads,
+                "endpoints" to state.endpoints,
+                "customSections" to state.customSections.toList()
+            )
+            val json = org.json.JSONObject(exportMap as Map<*, *>).toString(2)
+            onResult(json)
+        }
+    }
+
+    fun importWorkspaceJson(jsonString: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                repository.importWorkspaceBackup(jsonString)
+            }.onSuccess {
+                onSuccess()
+                _toastEvents.tryEmit("Workspace imported successfully")
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Invalid workspace JSON")
+                _toastEvents.tryEmit("Import failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
     private data class AgentExtrasBundle(
         val memories: List<BotMemory>,
         val memoryCountsByThread: Map<String, Int>,

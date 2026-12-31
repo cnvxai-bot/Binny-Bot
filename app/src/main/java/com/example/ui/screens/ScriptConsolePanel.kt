@@ -39,11 +39,15 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.components.rememberWorkspaceHaptics
+import com.example.ui.components.rememberWorkspaceHaptics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -198,6 +202,7 @@ internal fun ScriptConsolePanel(
     onClearOutput: () -> Unit,
     onAskBot: (String) -> Unit
 ) {
+    val haptics = rememberWorkspaceHaptics()
     val workspaceColors = LocalWorkspaceColors.current
     var selectedLanguage by remember {
         mutableStateOf(
@@ -389,6 +394,45 @@ internal fun ScriptConsolePanel(
                         )
                     }
                 }
+            }
+        }
+
+        // Quick Preset Commands Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Presets:",
+                style = MaterialTheme.typography.labelSmall,
+                color = mutedFg
+            )
+            listOf(
+                "git status" to "git status",
+                "git diff" to "git diff",
+                "gradle check" to "./gradlew check",
+                "pip list" to "pip list",
+                "python info" to "import sys\nprint(sys.version)"
+            ).forEach { (label, cmd) ->
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        haptics.selectionTick()
+                        if (cmd.startsWith("import")) {
+                            selectedLanguage = ScriptLanguageOption.PYTHON
+                            scriptPath = "scripts/eval_snippet.py"
+                            codeDraft = cmd
+                        } else {
+                            onRunScript("bash", cmd, "shell_cmd.sh", false)
+                        }
+                    },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.height(30.dp)
+                )
             }
         }
 
@@ -627,6 +671,7 @@ internal fun ScriptConsolePanel(
 
 @Composable
 private fun ScriptOutputCard(entry: ScriptExecutionResult) {
+    val haptics = rememberWorkspaceHaptics()
     val workspaceColors = LocalWorkspaceColors.current
     val statusColor = if (entry.isSuccess) workspaceColors.success else MaterialTheme.colorScheme.error
     val badge = if (entry.language.equals("python", ignoreCase = true)) "PY" else "SH"

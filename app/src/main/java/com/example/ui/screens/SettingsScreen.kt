@@ -52,7 +52,9 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Search
@@ -190,6 +192,8 @@ fun SettingsScreen(
     onResetForm: () -> Unit,
     onUpdateInstruction: (String, String) -> Unit,
     onClearThread: () -> Unit,
+    onExportWorkspace: ((callback: (String) -> Unit) -> Unit)? = null,
+    onImportWorkspace: ((json: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(SettingsTab.ENGINES) }
@@ -1099,6 +1103,124 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+
+                             item(key = "workspace_backup_card") {
+                                 AnimatedStaggerCard(index = 1) {
+                                     SectionCard(
+                                         title = "Workspace Backup & JSON",
+                                         subtitle = "Export or import your complete bot workspace configuration"
+                                     ) {
+                                         var exportOutputJson by remember { mutableStateOf("") }
+                                         var showExportDialog by remember { mutableStateOf(false) }
+                                         var importInputJson by remember { mutableStateOf("") }
+                                         var showImportDialog by remember { mutableStateOf(false) }
+
+                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                             Row(
+                                                 modifier = Modifier.fillMaxWidth(),
+                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                             ) {
+                                                 OutlinedButton(
+                                                     onClick = {
+                                                         haptics.tap()
+                                                         onExportWorkspace?.invoke { json ->
+                                                             exportOutputJson = json
+                                                             showExportDialog = true
+                                                         }
+                                                     },
+                                                     modifier = Modifier.weight(1f).testTag("export_workspace_button")
+                                                 ) {
+                                                     Icon(
+                                                         imageVector = Icons.Outlined.Download,
+                                                         contentDescription = null,
+                                                         modifier = Modifier.size(16.dp).padding(end = 4.dp)
+                                                     )
+                                                     Text("Export JSON")
+                                                 }
+                                                 OutlinedButton(
+                                                     onClick = {
+                                                         haptics.tap()
+                                                         showImportDialog = true
+                                                     },
+                                                     modifier = Modifier.weight(1f).testTag("import_workspace_button")
+                                                 ) {
+                                                     Icon(
+                                                         imageVector = Icons.Outlined.FolderOpen,
+                                                         contentDescription = null,
+                                                         modifier = Modifier.size(16.dp).padding(end = 4.dp)
+                                                     )
+                                                     Text("Import JSON")
+                                                 }
+                                             }
+                                         }
+
+                                         if (showExportDialog) {
+                                             androidx.compose.material3.AlertDialog(
+                                                 onDismissRequest = { showExportDialog = false },
+                                                 title = { Text("Exported Workspace JSON") },
+                                                 text = {
+                                                     OutlinedTextField(
+                                                         value = exportOutputJson,
+                                                         onValueChange = {},
+                                                         readOnly = true,
+                                                         modifier = Modifier.fillMaxWidth().height(200.dp),
+                                                         textStyle = MonoSmallStyle
+                                                     )
+                                                 },
+                                                 confirmButton = {
+                                                     TextButton(onClick = { showExportDialog = false }) {
+                                                         Text("Close")
+                                                     }
+                                                 }
+                                             )
+                                         }
+
+                                         if (showImportDialog) {
+                                             androidx.compose.material3.AlertDialog(
+                                                 onDismissRequest = { showImportDialog = false },
+                                                 title = { Text("Import Workspace JSON") },
+                                                 text = {
+                                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                         Text("Paste your exported JSON workspace data below:")
+                                                         OutlinedTextField(
+                                                             value = importInputJson,
+                                                             onValueChange = { importInputJson = it },
+                                                             modifier = Modifier.fillMaxWidth().height(160.dp),
+                                                             textStyle = MonoSmallStyle,
+                                                             placeholder = { Text("{\"version\":1, ...}") }
+                                                         )
+                                                     }
+                                                 },
+                                                 confirmButton = {
+                                                     TextButton(
+                                                         onClick = {
+                                                             if (importInputJson.isNotBlank()) {
+                                                                 onImportWorkspace?.invoke(
+                                                                     importInputJson,
+                                                                     {
+                                                                         showImportDialog = false
+                                                                         importInputJson = ""
+                                                                         notifyUpdated("Workspace imported successfully!")
+                                                                     },
+                                                                     { err -> notifyUpdated("Import error: $err") }
+                                                                 )
+                                                             }
+                                                         },
+                                                         enabled = importInputJson.isNotBlank()
+                                                     ) {
+                                                         Text("Import")
+                                                     }
+                                                 },
+                                                 dismissButton = {
+                                                     TextButton(onClick = { showImportDialog = false }) {
+                                                         Text("Cancel")
+                                                     }
+                                                 }
+                                             )
+                                         }
+                                     }
+                                 }
+                             }
 
                             if (activeThread != null) {
                                 item(key = "active_thread_settings") {

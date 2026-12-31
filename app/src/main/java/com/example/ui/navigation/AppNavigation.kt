@@ -271,6 +271,8 @@ fun BinnyLabApp(
                         onResetForm = viewModel::resetEndpointForm,
                         onUpdateInstruction = viewModel::updateSystemInstruction,
                         onClearThread = viewModel::clearActiveThreadMessages,
+                        onExportWorkspace = viewModel::exportWorkspaceJson,
+                        onImportWorkspace = viewModel::importWorkspaceJson,
                         onBack = { navController.popBackStack() }
                     )
                 }
