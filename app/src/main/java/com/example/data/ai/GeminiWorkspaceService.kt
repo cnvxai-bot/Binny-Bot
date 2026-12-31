@@ -99,7 +99,7 @@ class GeminiWorkspaceService {
         },
         systemInstruction = content {
             text(
-                "You are BinnyLab's automated Structured Review Assistant. " +
+                "You are OpenCode Bot's automated Structured Review Assistant. " +
                     "Inspect the provided question, code snippet, app idea, or conversation context and return a concise JSON review report."
             )
         }

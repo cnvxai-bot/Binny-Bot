@@ -116,10 +116,13 @@ import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.theme.MonoCodeStyle
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Stop
+import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotMemory
 import com.example.domain.model.ChatCollaborationHelper
 import com.example.domain.model.CustomSlashTemplate
+import com.example.domain.model.PendingToolApproval
 import com.example.domain.model.ReportFormat
 import com.example.domain.model.SlashCommandAction
 import com.example.domain.model.SlashCommandItem
@@ -173,7 +176,12 @@ fun ChatThreadPane(
     onSaveCustomTemplate: (CustomSlashTemplate) -> Unit = {},
     onDeleteCustomTemplate: (String) -> Unit = {},
     onDeleteBotSkill: (Long) -> Unit = {},
-    onExportReport: (ReportFormat) -> Unit = {}
+    onExportReport: (ReportFormat) -> Unit = {},
+    runningThreadIds: Set<String> = emptySet(),
+    pendingApprovals: List<PendingToolApproval> = emptyList(),
+    onResolveToolApproval: (String, String, ApprovalResolution) -> Unit = { _, _, _ -> },
+    onOpenRunningBots: () -> Unit = {},
+    onAskReviewHelp: (ChatMessage?) -> Unit = {}
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     var showTemplateManager by remember { mutableStateOf(false) }
@@ -349,6 +357,37 @@ fun ChatThreadPane(
                 }
             }
 
+            // Concurrent running bots chip
+            if (runningThreadIds.isNotEmpty()) {
+                Surface(
+                    onClick = onOpenRunningBots,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("header_running_bots_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.8.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${runningThreadIds.size} running",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
             // Right: Circular Bordered Monitor & Overflow Menu Buttons
             IconButton(
                 onClick = onOpenComputer,
@@ -430,6 +469,15 @@ fun ChatThreadPane(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text(stringResource(R.string.menu_ask_review_help)) },
+                        enabled = otherBots.any { !it.isGroup },
+                        onClick = {
+                            showOverflowMenu = false
+                            onAskReviewHelp(messages.lastOrNull { it.senderType == MessageSenderType.BOT })
+                        },
+                        modifier = Modifier.testTag("header_ask_review_button")
+                    )
+                    DropdownMenuItem(
                         text = { Text(stringResource(R.string.menu_structured_triage)) },
                         enabled = !isTriageRunning && aiState !is AiStreamState.Loading,
                         onClick = {
@@ -483,6 +531,67 @@ fun ChatThreadPane(
             thickness = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
         )
+
+        // Group Chat member strip
+        if (activeThread?.isGroup == true) {
+            val members = remember(activeThread.groupMemberIds, availableBots) {
+                activeThread.groupMemberIds.mapNotNull { id -> availableBots.find { it.id == id } }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("group_members_strip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Groups,
+                    contentDescription = "Group chat",
+                    tint = Color(activeThread.accentHex),
+                    modifier = Modifier.size(16.dp)
+                )
+                members.forEach { member ->
+                    Surface(
+                        onClick = { onOpenSpawnedBot(member.id) },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, Color(member.accentHex).copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("group_member_chip_${member.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            BotAvatar(
+                                shape = member.avatarShape,
+                                accentHex = member.accentHex,
+                                size = 16.dp,
+                                style = member.avatarStyle,
+                                animated = false
+                            )
+                            Text(
+                                text = "${member.title} · ${member.agentKind.shortBadge}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pendingApprovals.isNotEmpty()) {
+            PendingApprovalsBanner(
+                pendingApprovals = pendingApprovals,
+                activeThreadId = activeThread?.id,
+                onJumpToThread = onOpenSpawnedBot,
+                onResolve = onResolveToolApproval
+            )
+        }
 
         // Message Stream Container (Constrained to 768.dp in Focus Mode)
         val contentMaxWidth = if (isFocusMode) 768.dp else 900.dp
@@ -564,6 +673,8 @@ fun ChatThreadPane(
                             onSaveWorkflowAsSkill = onSaveWorkflowAsSkill,
                             onExplainBotReasoning = onExplainBotReasoning,
                             onForwardBotMessage = onForwardBotMessage,
+                            onAskReviewHelp = { replyMsg -> onAskReviewHelp(replyMsg) },
+                            onResolveToolApproval = onResolveToolApproval,
                             onRunCodeInConsole = onRunCodeInConsole,
                             onInspectCode = { lang, code ->
                                 inspectedSnippet = CodeSnippetPayload(languageTag = lang, code = code)
@@ -1019,6 +1130,8 @@ private fun ChatMessageRow(
     onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit,
     onExplainBotReasoning: (ChatMessage) -> Unit,
     onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit,
+    onAskReviewHelp: (ChatMessage) -> Unit = {},
+    onResolveToolApproval: (String, String, ApprovalResolution) -> Unit = { _, _, _ -> },
     onRunCodeInConsole: ((String, String) -> Unit)? = null,
     onInspectCode: ((String?, String) -> Unit)? = null,
     onDetailsClick: () -> Unit,
@@ -1086,6 +1199,7 @@ private fun ChatMessageRow(
                 onForwardMessage = onForwardBotMessage,
                 onRunCodeInConsole = onRunCodeInConsole,
                 onInspectCode = onInspectCode,
+                onAskReviewHelp = onAskReviewHelp,
                 modifier = modifier
             )
         }
@@ -1166,6 +1280,14 @@ private fun ChatMessageRow(
                 onOpenSpawnedBot = onOpenSpawnedBot,
                 onRunCodeInConsole = onRunCodeInConsole,
                 onInspectCode = onInspectCode
+            )
+        }
+
+        MessageSenderType.APPROVAL_CARD -> {
+            AnimatedApprovalCard(
+                message = message,
+                onResolve = onResolveToolApproval,
+                modifier = modifier
             )
         }
     }

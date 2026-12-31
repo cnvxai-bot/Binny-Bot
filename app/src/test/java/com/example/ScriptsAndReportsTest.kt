@@ -130,12 +130,12 @@ class ScriptsAndReportsTest {
         assertTrue(mdPath.endsWith(".md"))
 
         val md = ThreadReportExporter.formatMarkdown(thread, "Gemini Pro", messages, memories, 1_700_000_000_000L)
-        assertTrue(md.contains("# BinnyLab Session Report — Code Architect"))
+        assertTrue(md.contains("# OpenCode Bot Session Report — Code Architect"))
         assertTrue(md.contains("<details><summary>Model Thinking</summary>"))
         assertTrue(md.contains("Token Check"))
 
         val json = ThreadReportExporter.formatJson(thread, "Gemini Pro", messages, memories, 1_700_000_000_000L)
-        assertTrue(json.contains("\"app\": \"BinnyLab\""))
+        assertTrue(json.contains("\"app\": \"OpenCode Bot\""))
         assertTrue(json.contains("\"Verified token check.\""))
     }
 

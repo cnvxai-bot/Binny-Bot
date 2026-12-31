@@ -617,7 +617,7 @@ internal fun DesktopBrowserContent(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "BinnyLab Browser",
+                        text = "OpenCode Browser",
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = lightText
                     )

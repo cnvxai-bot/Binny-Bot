@@ -95,7 +95,9 @@ import com.example.R
 import com.example.domain.model.BOT_COLOR_PALETTE
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.SELECTABLE_BOT_SHAPES
+import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.WorkspaceSections
 import com.example.domain.model.pickRandomAgentPreset
 import com.example.ui.components.AnimatedBotPreview
@@ -120,7 +122,10 @@ fun CreateSpecialistBotDialog(
         accentHex: Long,
         instruction: String,
         style: BotAvatarStyle,
-        section: String?
+        section: String?,
+        agentKind: CodingAgentKind,
+        workspaceFolder: String?,
+        approvalPolicy: ToolApprovalPolicy
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -139,6 +144,9 @@ fun CreateSpecialistBotDialog(
     }
     var selectedStyle by remember { mutableStateOf(BotAvatarStyle.PLUSH) }
     var selectedSection by remember(initialSection) { mutableStateOf(initialSection) }
+    var selectedAgentKind by remember { mutableStateOf(CodingAgentKind.OPENCODE) }
+    var workspaceFolder by remember { mutableStateOf("") }
+    var selectedApprovalPolicy by remember { mutableStateOf(ToolApprovalPolicy.ASK_SENSITIVE) }
     var previewTrigger by remember { mutableIntStateOf(0) }
     var shuffleCount by remember { mutableIntStateOf(0) }
     var shuffleIconTargetDeg by remember { mutableFloatStateOf(0f) }
@@ -266,7 +274,7 @@ fun CreateSpecialistBotDialog(
         if (trimmedTitle.isNotEmpty()) {
             haptics.success()
             val finalPrompt = systemPrompt.trim().ifBlank {
-                "You are $trimmedTitle, a helpful general chat, coding, and app-building assistant in BinnyLab."
+                "You are $trimmedTitle, a helpful general chat, coding, and app-building assistant in OpenCode Bot."
             }
             onConfirm(
                 trimmedTitle,
@@ -275,7 +283,10 @@ fun CreateSpecialistBotDialog(
                 selectedAccent,
                 finalPrompt,
                 selectedStyle,
-                selectedSection
+                selectedSection,
+                selectedAgentKind,
+                workspaceFolder.trim().ifBlank { null },
+                selectedApprovalPolicy
             )
             animatedDismiss()
         }
@@ -774,6 +785,128 @@ fun CreateSpecialistBotDialog(
                                 modifier = Modifier.testTag(
                                     "create_bot_section_${sectionName.lowercase().replace(' ', '_')}"
                                 )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Coding Agent Runtime
+                    Text(
+                        text = stringResource(R.string.create_bot_agent_label),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CodingAgentKind.entries.forEach { agent ->
+                            val isSelected = selectedAgentKind == agent
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptics.selectionTick()
+                                    selectedAgentKind = agent
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = animatedAccentColor.copy(alpha = 0.2f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    selectedBorderColor = animatedAccentColor.copy(alpha = 0.55f)
+                                ),
+                                label = { Text(agent.displayName, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier.testTag("create_bot_agent_${agent.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Dedicated Workspace Folder
+                    Text(
+                        text = stringResource(R.string.create_bot_workspace_label),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, inputBorderColor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (workspaceFolder.isEmpty()) {
+                                val autoSlug = title.trim().lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "workspace" }
+                                Text(
+                                    text = "bots/$autoSlug",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                )
+                            }
+                            BasicTextField(
+                                value = workspaceFolder,
+                                onValueChange = { workspaceFolder = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(animatedAccentColor),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_bot_workspace_input")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Permission Approval Policy
+                    Text(
+                        text = stringResource(R.string.create_bot_approval_label),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ToolApprovalPolicy.entries.forEach { policy ->
+                            val isSelected = selectedApprovalPolicy == policy
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptics.selectionTick()
+                                    selectedApprovalPolicy = policy
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = animatedAccentColor.copy(alpha = 0.2f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    selectedBorderColor = animatedAccentColor.copy(alpha = 0.55f)
+                                ),
+                                label = { Text(policy.displayLabel, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier.testTag("create_bot_policy_${policy.name.lowercase()}")
                             )
                         }
                     }

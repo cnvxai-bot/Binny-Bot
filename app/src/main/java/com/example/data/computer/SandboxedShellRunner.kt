@@ -84,13 +84,13 @@ class SandboxedShellRunner(
     ): String = when (cmd) {
         "help" -> HELP_TEXT
         "pwd" -> "/workspace/$threadId"
-        "whoami" -> "binny-agent"
-        "uname" -> "BinnyLab Sandbox OS 1.0 (Android App-Private Filesystem)"
+        "whoami" -> "opencode-agent"
+        "uname" -> "OpenCode Bot Sandbox OS 1.0 (Android App-Private Filesystem)"
         "date" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date())
         "env" -> listOf(
             "HOME=/workspace/$threadId",
             "SHARED=/shared",
-            "USER=binny-agent",
+            "USER=opencode-agent",
             "SHELL=sandbox-sh",
             "BOT_ID=$threadId"
         ).joinToString("\n")

@@ -99,7 +99,7 @@ object WorkspaceSeedData {
             accentHex = 0xFFFF3B4E,
             isFeatured = true,
             isGroup = false,
-            systemInstruction = "You are Assistant, a versatile AI companion inside BinnyLab. " +
+            systemInstruction = "You are Assistant, a versatile AI companion inside OpenCode Bot. " +
                 "Help with everyday questions, brainstorming, writing, coding, and planning apps. " +
                 "Respond clearly and concisely with code snippets and practical next steps when helpful.",
             timestampLabel = "Today",

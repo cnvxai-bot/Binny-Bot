@@ -70,6 +70,7 @@ fun CrewOverviewScreen(
     threads: List<BotThread>,
     activeThreadId: String?,
     activeEngineLabel: String,
+    runningThreadIds: Set<String> = emptySet(),
     customSections: Set<String> = emptySet(),
     endpoints: List<EndpointConfig> = emptyList(),
     sectionWorkflows: Map<String, SectionWorkflow> = emptyMap(),
@@ -80,6 +81,7 @@ fun CrewOverviewScreen(
     onSelectThread: (String) -> Unit,
     onMoveBotToSection: (String, String) -> Unit = { _, _ -> },
     onDelegateTask: (String, String) -> Unit = { _, _ -> },
+    onAskBotToReviewOrHelp: (String, String) -> Unit = { _, _ -> },
     onOpenCreateBot: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -189,8 +191,8 @@ fun CrewOverviewScreen(
                     modifier = Modifier.weight(1f)
                 )
                 CrewStatPill(
-                    label = "Sections",
-                    value = (WorkspaceSections.BUILT_IN.size + customSections.size).toString(),
+                    label = "Running",
+                    value = runningThreadIds.size.toString(),
                     modifier = Modifier.weight(1f)
                 )
                 CrewStatPill(
@@ -266,6 +268,7 @@ fun CrewOverviewScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val isRunning = thread.id in runningThreadIds
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -277,7 +280,7 @@ fun CrewOverviewScreen(
                                     style = thread.avatarStyle,
                                     tiltInPicker = thread.avatarStyle == BotAvatarStyle.FLAT,
                                     animated = true,
-                                    isThinking = isSelected
+                                    isThinking = isSelected || isRunning
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -288,7 +291,7 @@ fun CrewOverviewScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = thread.roleLabel,
+                                        text = if (isRunning) "Running · ${thread.roleLabel}" else thread.roleLabel,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = Color(thread.accentHex),
                                         maxLines = 1,
@@ -351,6 +354,18 @@ fun CrewOverviewScreen(
                                 }
                             }
 
+                            Text(
+                                text = if (thread.isGroup) {
+                                    "Group (${thread.groupMemberIds.size} bots) · bots/${thread.effectiveWorkspaceSlug}"
+                                } else {
+                                    "${thread.agentKind.displayName} · bots/${thread.effectiveWorkspaceSlug}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
                             if (memCount > 0 || skillCount > 0) {
                                 Text(
                                     text = buildString {
@@ -374,7 +389,9 @@ fun CrewOverviewScreen(
                             Spacer(modifier = Modifier.height(2.dp))
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -402,7 +419,15 @@ fun CrewOverviewScreen(
                                     )
                                     Text("Delegate", style = MaterialTheme.typography.labelMedium)
                                 }
-                                Spacer(modifier = Modifier.weight(1f))
+                                if (!thread.isGroup && thread.id != activeThreadId) {
+                                    OutlinedButton(
+                                        onClick = { onAskBotToReviewOrHelp(thread.id, "Review active thread and help solve blockers") },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("crew_review_button_${thread.id}")
+                                    ) {
+                                        Text("Review", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
                                 if (isSelected) {
                                     Button(
                                         onClick = { onSelectThread(thread.id) },

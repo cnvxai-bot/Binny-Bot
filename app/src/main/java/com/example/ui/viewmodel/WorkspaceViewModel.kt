@@ -15,7 +15,10 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureCredentialStore
 import com.example.data.local.WorkspaceDatabase
 import com.example.data.network.EndpointProbeService
+import com.example.data.network.RemoteHostHealth
+import com.example.data.notifications.WorkspaceNotificationHelper
 import com.example.data.repository.WorkspaceRepository
+import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
@@ -23,6 +26,7 @@ import com.example.domain.model.BotReplyTransformMode
 import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
@@ -31,9 +35,13 @@ import com.example.domain.model.ExportedReport
 import com.example.domain.model.FileScope
 import com.example.domain.model.GEMINI_OVERRIDE_PREFIX
 import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.PendingToolApproval
+import com.example.domain.model.RemoteComputerConfig
+import com.example.domain.model.RemoteSecurityLevel
 import com.example.domain.model.ReportFormat
 import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
+import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.ToolExecutionLog
 import com.example.domain.model.WorkspaceFileEntry
 import com.example.domain.model.resolveBotEngine
@@ -41,11 +49,14 @@ import com.example.domain.model.resolveBotSection
 import com.example.domain.validation.EndpointValidationResult
 import com.example.domain.validation.EndpointValidator
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -58,9 +69,10 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 private const val TAG = "WorkspaceViewModel"
 
@@ -104,7 +116,54 @@ data class OpenAiPreset(
     val timeoutMs: String = "30000"
 )
 
+data class RemoteDesktopUiState(
+    val config: RemoteComputerConfig = RemoteComputerConfig(),
+    val isConnecting: Boolean = false,
+    val isConnected: Boolean = false,
+    val isStreamingScreen: Boolean = false,
+    val health: RemoteHostHealth? = null,
+    val screenBitmap: Bitmap? = null,
+    val screenLatencyMs: Long = 0L,
+    val securityLevel: RemoteSecurityLevel = RemoteSecurityLevel.TLS_HTTPS,
+    val errorMessage: String? = null,
+    val remoteShellHistory: List<ShellCommandResult> = emptyList(),
+    val isRunningRemoteShell: Boolean = false
+)
+
 val OPEN_AI_PRESETS = listOf(
+    OpenAiPreset(
+        label = "OpenCode",
+        defaultName = "OpenCode Server",
+        baseUrl = "http://127.0.0.1:4096/v1",
+        defaultModel = "anthropic/claude-sonnet-4",
+        timeoutMs = "60000"
+    ),
+    OpenAiPreset(
+        label = "Claude Code",
+        defaultName = "Claude Code Bridge",
+        baseUrl = "http://127.0.0.1:8787/v1",
+        defaultModel = "claude-sonnet-4-20250514",
+        timeoutMs = "60000"
+    ),
+    OpenAiPreset(
+        label = "Grok Build",
+        defaultName = "Grok Build (xAI)",
+        baseUrl = "https://api.x.ai/v1",
+        defaultModel = "grok-3-beta"
+    ),
+    OpenAiPreset(
+        label = "Codex CLI",
+        defaultName = "Codex CLI / OpenAI",
+        baseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4.1"
+    ),
+    OpenAiPreset(
+        label = "Aider",
+        defaultName = "Aider Bridge",
+        baseUrl = "http://127.0.0.1:8080/v1",
+        defaultModel = "deepseek-coder",
+        timeoutMs = "60000"
+    ),
     OpenAiPreset(
         label = "OpenAI",
         defaultName = "OpenAI API",
@@ -127,7 +186,7 @@ val OPEN_AI_PRESETS = listOf(
         label = "Ollama",
         defaultName = "Local Ollama",
         baseUrl = "http://127.0.0.1:11434/v1",
-        defaultModel = "llama3.2",
+        defaultModel = "qwen2.5-coder:14b",
         timeoutMs = "60000"
     ),
     OpenAiPreset(
@@ -234,7 +293,12 @@ data class WorkspaceUiState(
     val autoScrollStreaming: Boolean = true,
     val messageTransformState: MessageTransformState? = null,
     val endpointForm: EndpointFormState = EndpointFormState(),
-    val activityFeed: List<WorkspaceActivityEvent> = emptyList()
+    val activityFeed: List<WorkspaceActivityEvent> = emptyList(),
+    val runningThreadIds: Set<String> = emptySet(),
+    val threadStreamStates: Map<String, AiStreamState> = emptyMap(),
+    val pendingApprovals: List<PendingToolApproval> = emptyList(),
+    val groupMemberIdsByThread: Map<String, List<String>> = emptyMap(),
+    val remoteDesktopState: RemoteDesktopUiState = RemoteDesktopUiState()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -253,20 +317,26 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private val notificationHelper: WorkspaceNotificationHelper by lazy {
+        WorkspaceNotificationHelper(application)
+    }
+
     private val searchQueryFlow = MutableStateFlow("")
     private val isSearchVisibleFlow = MutableStateFlow(false)
-    private val aiStateFlow = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
-    private var activeStreamJob: Job? = null
+    private val threadAiStatesFlow = MutableStateFlow<Map<String, AiStreamState>>(emptyMap())
+    private val activeJobsByThread = ConcurrentHashMap<String, Job>()
     private val isTriageRunningFlow = MutableStateFlow(false)
     private val messageTransformFlow = MutableStateFlow<MessageTransformState?>(null)
     private val attachedImageFlow = MutableStateFlow<Bitmap?>(null)
     private val computerStateFlow = MutableStateFlow(ComputerUiState())
     private val endpointFormFlow = MutableStateFlow(EndpointFormState())
+    private val remoteDesktopFlow = MutableStateFlow(RemoteDesktopUiState())
+    private var remoteScreenPollJob: Job? = null
     private val activityFeedFlow = MutableStateFlow(
         listOf(
             WorkspaceActivityEvent(
-                title = "Live Agent Computer Ready",
-                detail = "Sandboxed shell, persistent workspace files, safe web browser, memory, bot spawning & helpers online."
+                title = "OpenCode Bot Workspace Ready",
+                detail = "Concurrent agents, per-bot workspaces, group chats, animated approvals & secure remote control online."
             )
         )
     )
@@ -310,11 +380,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val interactiveUiFlow = combine(
         searchQueryFlow,
         isSearchVisibleFlow,
-        aiStateFlow,
+        threadAiStatesFlow,
         isTriageRunningFlow,
         attachedImageFlow
-    ) { query, searchVisible, aiState, triageRunning, bitmap ->
-        InteractiveBundle(query, searchVisible, aiState, triageRunning, bitmap)
+    ) { query, searchVisible, threadStates, triageRunning, bitmap ->
+        InteractiveBundle(query, searchVisible, threadStates, triageRunning, bitmap)
     }
 
     private val allMemoryStatsFlow = repository.observeAllMemories().map { list ->
@@ -348,12 +418,22 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private val liveCollabFlow = combine(
+        repository.approvalCoordinator.pendingApprovals,
+        remoteDesktopFlow,
+        messageTransformFlow
+    ) { approvals, remote, transformState ->
+        LiveCollabBundle(approvals, remote, transformState)
+    }
+
     val uiState: StateFlow<WorkspaceUiState> = combine(
         coreDataFlow,
         interactiveUiFlow,
         agentExtrasFlow,
-        messageTransformFlow
-    ) { core, interactive, extras, transformState ->
+        liveCollabFlow
+    ) { core, interactive, extras, live ->
+        repository.fileWorkspace.syncCustomWorkspaceFolders(core.prefs.botWorkspaceFolders)
+
         val styledThreads = core.threads.map { thread ->
             val style = if (thread.id in core.prefs.flatBotIds) {
                 BotAvatarStyle.FLAT
@@ -362,10 +442,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             val assignedSection = core.prefs.botSectionAssignments[thread.id]
             val assignedEndpointId = core.prefs.botEndpointAssignments[thread.id]
+            val agentKind = core.prefs.botAgentKinds[thread.id] ?: thread.agentKind
+            val workspaceFolder = core.prefs.botWorkspaceFolders[thread.id].orEmpty()
+            val approvalPolicy = core.prefs.botApprovalPolicies[thread.id] ?: thread.approvalPolicy
+            val groupMembers = core.prefs.groupMemberIdsByThread[thread.id] ?: thread.groupMemberIds
             thread.copy(
                 avatarStyle = style,
                 assignedSection = assignedSection,
-                assignedEndpointId = assignedEndpointId
+                assignedEndpointId = assignedEndpointId,
+                agentKind = agentKind,
+                workspaceFolder = workspaceFolder,
+                approvalPolicy = approvalPolicy,
+                groupMemberIds = groupMembers
             )
         }
         val q = interactive.query.trim().lowercase()
@@ -375,7 +463,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             styledThreads.filter {
                 it.title.lowercase().contains(q) ||
                     it.roleLabel.lowercase().contains(q) ||
-                    it.lastPreview.lowercase().contains(q)
+                    it.lastPreview.lowercase().contains(q) ||
+                    it.agentKind.displayName.lowercase().contains(q)
             }
         }
         val active = styledThreads.find { it.id == core.prefs.activeThreadId }
@@ -406,6 +495,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             "gemini://${core.prefs.preferredModelTier.modelId}"
         }
 
+        val activeAiState = active?.let { interactive.threadStates[it.id] } ?: AiStreamState.Idle
+        val runningIds = interactive.threadStates
+            .filterValues { it is AiStreamState.Loading || it is AiStreamState.Streaming }
+            .keys
+
+        val syncedRemote = live.remoteDesktop.copy(
+            config = core.prefs.remoteComputerConfig.copy(hasToken = repository.hasRemoteToken())
+        )
+
         WorkspaceUiState(
             isInitialized = core.seeded,
             threads = styledThreads,
@@ -423,7 +521,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             activeEndpointDisplayUrl = endpointDisplayUrl,
             activeEndpointIsCustom = resolvedActiveEngine?.isCustomOpenAi ?: (globalActiveOpenAi != null),
             activeEngineSource = resolvedActiveEngine?.source ?: EngineSource.GLOBAL_DEFAULT,
-            aiState = interactive.aiState,
+            aiState = activeAiState,
             isTriageRunning = interactive.triageRunning,
             attachedImageBitmap = interactive.bitmap,
             activeMemories = extras.memories,
@@ -441,9 +539,14 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             hapticsEnabled = core.prefs.hapticsEnabled,
             reducedMotion = core.prefs.reducedMotion,
             autoScrollStreaming = core.prefs.autoScrollStreaming,
-            messageTransformState = transformState,
+            messageTransformState = live.transformState,
             endpointForm = extras.endpointForm,
-            activityFeed = extras.activity
+            activityFeed = extras.activity,
+            runningThreadIds = runningIds,
+            threadStreamStates = interactive.threadStates,
+            pendingApprovals = live.approvals,
+            groupMemberIdsByThread = core.prefs.groupMemberIdsByThread,
+            remoteDesktopState = syncedRemote
         )
     }.stateIn(
         scope = viewModelScope,
@@ -458,11 +561,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun setThreadAiState(threadId: String, state: AiStreamState) {
+        threadAiStatesFlow.update { current ->
+            if (state is AiStreamState.Idle) current - threadId else current + (threadId to state)
+        }
+    }
+
     fun selectThread(threadId: String) {
         viewModelScope.launch {
             repository.setActiveThreadId(threadId)
-            if (aiStateFlow.value is AiStreamState.Error) {
-                aiStateFlow.value = AiStreamState.Idle
+            val currentState = threadAiStatesFlow.value[threadId]
+            if (currentState is AiStreamState.Error) {
+                setThreadAiState(threadId, AiStreamState.Idle)
             }
         }
     }
@@ -528,7 +638,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendMessage(rawText: String) {
-        val thread = uiState.value.activeThread ?: return
+        val stateSnapshot = uiState.value
+        val thread = stateSnapshot.activeThread ?: return
         val attached = attachedImageFlow.value
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() && attached == null) return
@@ -537,7 +648,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val mentionMatch = if (attached == null) {
             com.example.domain.model.ChatCollaborationHelper.parseLeadingMention(
                 rawText = trimmed,
-                threads = uiState.value.threads,
+                threads = stateSnapshot.threads,
                 currentThreadId = thread.id
             )
         } else {
@@ -546,21 +657,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (mentionMatch != null) {
             val resolvedEngine = resolveBotEngine(
                 thread = mentionMatch.targetBot,
-                endpoints = uiState.value.endpoints,
-                sectionWorkflows = uiState.value.sectionWorkflows,
-                customSections = uiState.value.customSections,
-                globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
-                globalGeminiTier = uiState.value.preferredModelTier
+                endpoints = stateSnapshot.endpoints,
+                sectionWorkflows = stateSnapshot.sectionWorkflows,
+                customSections = stateSnapshot.customSections,
+                globalActiveOpenAiId = stateSnapshot.activeOpenAiEndpointId,
+                globalGeminiTier = stateSnapshot.preferredModelTier
             )
-            aiStateFlow.value = AiStreamState.Streaming(
-                threadId = thread.id,
-                partialText = "",
-                statusLabel = "Routing @${mentionMatch.targetBot.title}…"
+            setThreadAiState(
+                thread.id,
+                AiStreamState.Streaming(
+                    threadId = thread.id,
+                    partialText = "",
+                    statusLabel = "Routing @${mentionMatch.targetBot.title}…"
+                )
             )
-            activeStreamJob?.cancel()
-            activeStreamJob = viewModelScope.launch {
+            activeJobsByThread[thread.id]?.cancel()
+            activeJobsByThread[thread.id] = viewModelScope.launch {
                 try {
-                    repository.routeMentionInChat(
+                    val (_, reply) = repository.routeMentionInChat(
                         sourceThread = thread,
                         targetBot = mentionMatch.targetBot,
                         originalUserText = trimmed,
@@ -568,20 +682,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         modelTier = resolvedEngine.geminiTier,
                         activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
                     )
-                    aiStateFlow.value = AiStreamState.Idle
+                    setThreadAiState(thread.id, AiStreamState.Idle)
                     recordActivity(
                         "@Mention Completed",
                         "${mentionMatch.targetBot.title} replied in ${thread.title}"
                     )
+                    notifyTaskDone(thread.id, mentionMatch.targetBot.title, reply)
                     _toastEvents.tryEmit("${mentionMatch.targetBot.title} replied via @mention")
                 } catch (e: CancellationException) {
+                    setThreadAiState(thread.id, AiStreamState.Idle)
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "@mention routing failed", e)
                     val msg = e.localizedMessage ?: "Failed to route @mention"
-                    aiStateFlow.value = AiStreamState.Error(thread.id, msg)
+                    setThreadAiState(thread.id, AiStreamState.Error(thread.id, msg))
                     recordActivity("@Mention Error", msg, isError = true)
                     _toastEvents.tryEmit(msg)
+                } finally {
+                    activeJobsByThread.remove(thread.id)
                 }
             }
             return
@@ -591,50 +709,183 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
         val resolvedEngine = resolveBotEngine(
             thread = thread,
-            endpoints = uiState.value.endpoints,
-            sectionWorkflows = uiState.value.sectionWorkflows,
-            customSections = uiState.value.customSections,
-            globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
-            globalGeminiTier = uiState.value.preferredModelTier
+            endpoints = stateSnapshot.endpoints,
+            sectionWorkflows = stateSnapshot.sectionWorkflows,
+            customSections = stateSnapshot.customSections,
+            globalActiveOpenAiId = stateSnapshot.activeOpenAiEndpointId,
+            globalGeminiTier = stateSnapshot.preferredModelTier
         )
         val tier = resolvedEngine.geminiTier
         val activeOpenAi = resolvedEngine.openAiEndpoint
         val providerLabel = activeOpenAi?.name ?: "Gemini"
 
         attachedImageFlow.value = null
-        aiStateFlow.value = AiStreamState.Loading
+        setThreadAiState(thread.id, AiStreamState.Loading)
 
-        activeStreamJob?.cancel()
-        activeStreamJob = viewModelScope.launch {
+        // Cancel only a prior in-flight job on THIS thread so other bots run concurrently
+        activeJobsByThread[thread.id]?.cancel()
+        activeJobsByThread[thread.id] = viewModelScope.launch {
             try {
-                repository.sendUserMessageAndStreamReply(
-                    thread = thread,
-                    userText = promptToSend,
-                    attachedBitmap = attached,
-                    modelTier = tier,
-                    activeOpenAiEndpoint = activeOpenAi,
-                    onStreamingUpdate = { partial, statusLabel ->
-                        aiStateFlow.value = AiStreamState.Streaming(
-                            threadId = thread.id,
-                            partialText = partial,
-                            statusLabel = statusLabel
-                        )
-                    }
-                )
-                aiStateFlow.value = AiStreamState.Idle
+                val replyText = if (thread.isGroup) {
+                    repository.runGroupChatTurn(
+                        groupThread = thread,
+                        userText = promptToSend,
+                        attachedBitmap = attached,
+                        modelTier = tier,
+                        activeOpenAiEndpoint = activeOpenAi,
+                        allEndpoints = stateSnapshot.endpoints,
+                        onStreamingUpdate = { partial, statusLabel ->
+                            setThreadAiState(
+                                thread.id,
+                                AiStreamState.Streaming(
+                                    threadId = thread.id,
+                                    partialText = partial,
+                                    statusLabel = statusLabel
+                                )
+                            )
+                        }
+                    )
+                } else {
+                    repository.sendUserMessageAndStreamReply(
+                        thread = thread,
+                        userText = promptToSend,
+                        attachedBitmap = attached,
+                        modelTier = tier,
+                        activeOpenAiEndpoint = activeOpenAi,
+                        onStreamingUpdate = { partial, statusLabel ->
+                            setThreadAiState(
+                                thread.id,
+                                AiStreamState.Streaming(
+                                    threadId = thread.id,
+                                    partialText = partial,
+                                    statusLabel = statusLabel
+                                )
+                            )
+                        },
+                        onApprovalRequested = { pending ->
+                            recordActivity(
+                                "Permission Needed: ${pending.botTitle}",
+                                "${pending.toolName} • ${pending.targetSummary}"
+                            )
+                            if (pending.threadId !in uiState.value.mutedBotIds) {
+                                notificationHelper.postApprovalNeededNotification(
+                                    approvalId = pending.id,
+                                    threadId = pending.threadId,
+                                    botTitle = pending.botTitle,
+                                    toolName = pending.toolName,
+                                    summary = pending.targetSummary
+                                )
+                            }
+                        },
+                        onApprovalResolved = { approvalId ->
+                            notificationHelper.cancelApprovalNotification(approvalId)
+                        }
+                    )
+                }
+                setThreadAiState(thread.id, AiStreamState.Idle)
+                notifyTaskDone(thread.id, thread.title, replyText)
                 refreshWorkspaceFiles()
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "$providerLabel chat timed out", e)
                 val msg = "$providerLabel response timed out. Check endpoint settings and connectivity."
-                aiStateFlow.value = AiStreamState.Error(thread.id, msg)
+                setThreadAiState(thread.id, AiStreamState.Error(thread.id, msg))
                 recordActivity("Inference Timeout", msg, isError = true)
             } catch (e: CancellationException) {
+                setThreadAiState(thread.id, AiStreamState.Idle)
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "$providerLabel chat failed", e)
                 val msg = e.localizedMessage ?: "$providerLabel request failed."
-                aiStateFlow.value = AiStreamState.Error(thread.id, msg)
+                setThreadAiState(thread.id, AiStreamState.Error(thread.id, msg))
                 recordActivity("$providerLabel Error", msg, isError = true)
+            } finally {
+                activeJobsByThread.remove(thread.id)
+            }
+        }
+    }
+
+    private fun notifyTaskDone(threadId: String, botTitle: String, summary: String) {
+        val preview = summary.replace(Regex("\\s+"), " ").trim().take(120)
+        recordActivity("Task Completed: $botTitle", preview.ifBlank { "Finished turn." })
+        if (threadId !in uiState.value.mutedBotIds) {
+            val isViewingSameThread = uiState.value.activeThread?.id == threadId
+            // Always notify when a background bot completes, or post completion notification cleanly
+            if (!isViewingSameThread) {
+                notificationHelper.postTaskCompletedNotification(threadId, botTitle, preview)
+                _toastEvents.tryEmit("$botTitle finished its task")
+            } else {
+                notificationHelper.postTaskCompletedNotification(threadId, botTitle, preview)
+            }
+        }
+    }
+
+    fun resolveToolApproval(approvalId: String, threadId: String, resolution: ApprovalResolution) {
+        viewModelScope.launch {
+            notificationHelper.cancelApprovalNotification(approvalId)
+            repository.resolveToolApproval(approvalId, threadId, resolution)
+            val label = when (resolution) {
+                ApprovalResolution.APPROVE_ONCE -> "Approved tool run"
+                ApprovalResolution.APPROVE_ALWAYS_BOT -> "Auto-approved tools for this bot"
+                ApprovalResolution.DENY -> "Denied tool run"
+            }
+            recordActivity("Permission Decision", label)
+            _toastEvents.tryEmit(label)
+        }
+    }
+
+    fun askBotToReviewOrHelp(
+        reviewerBotId: String,
+        focusMessage: ChatMessage? = null,
+        requestNote: String = "",
+        openReviewerAfter: Boolean = false
+    ) {
+        val stateSnapshot = uiState.value
+        val sourceThread = stateSnapshot.activeThread ?: return
+        val reviewerBot = stateSnapshot.threads.find { it.id == reviewerBotId } ?: return
+        val resolvedEngine = resolveBotEngine(
+            thread = reviewerBot,
+            endpoints = stateSnapshot.endpoints,
+            sectionWorkflows = stateSnapshot.sectionWorkflows,
+            customSections = stateSnapshot.customSections,
+            globalActiveOpenAiId = stateSnapshot.activeOpenAiEndpointId,
+            globalGeminiTier = stateSnapshot.preferredModelTier
+        )
+        setThreadAiState(
+            sourceThread.id,
+            AiStreamState.Streaming(
+                threadId = sourceThread.id,
+                partialText = "",
+                statusLabel = "Asking ${reviewerBot.title} to review / help…"
+            )
+        )
+        activeJobsByThread[sourceThread.id]?.cancel()
+        activeJobsByThread[sourceThread.id] = viewModelScope.launch {
+            try {
+                val reply = repository.askBotToReviewOrHelp(
+                    sourceThread = sourceThread,
+                    reviewerBot = reviewerBot,
+                    focusMessage = focusMessage,
+                    requestNote = requestNote,
+                    modelTier = resolvedEngine.geminiTier,
+                    activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
+                )
+                setThreadAiState(sourceThread.id, AiStreamState.Idle)
+                notifyTaskDone(sourceThread.id, "${reviewerBot.title} Review", reply)
+                _toastEvents.tryEmit("${reviewerBot.title} posted review in ${sourceThread.title}")
+                if (openReviewerAfter) {
+                    repository.setActiveThreadId(reviewerBot.id)
+                }
+            } catch (e: CancellationException) {
+                setThreadAiState(sourceThread.id, AiStreamState.Idle)
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Ask bot review/help failed", e)
+                val msg = e.localizedMessage ?: "Review request failed"
+                setThreadAiState(sourceThread.id, AiStreamState.Error(sourceThread.id, msg))
+                recordActivity("Review Failed", msg, isError = true)
+                _toastEvents.tryEmit(msg)
+            } finally {
+                activeJobsByThread.remove(sourceThread.id)
             }
         }
     }
@@ -645,24 +896,29 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         note: String,
         openAfter: Boolean
     ) {
-        val sourceThread = uiState.value.activeThread ?: return
-        val targetBot = uiState.value.threads.find { it.id == targetThreadId } ?: return
+        val stateSnapshot = uiState.value
+        val sourceThread = stateSnapshot.activeThread ?: return
+        val targetBot = stateSnapshot.threads.find { it.id == targetThreadId } ?: return
         val resolvedEngine = resolveBotEngine(
             thread = targetBot,
-            endpoints = uiState.value.endpoints,
-            sectionWorkflows = uiState.value.sectionWorkflows,
-            customSections = uiState.value.customSections,
-            globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
-            globalGeminiTier = uiState.value.preferredModelTier
+            endpoints = stateSnapshot.endpoints,
+            sectionWorkflows = stateSnapshot.sectionWorkflows,
+            customSections = stateSnapshot.customSections,
+            globalActiveOpenAiId = stateSnapshot.activeOpenAiEndpointId,
+            globalGeminiTier = stateSnapshot.preferredModelTier
         )
-        aiStateFlow.value = AiStreamState.Streaming(
-            threadId = sourceThread.id,
-            partialText = "",
-            statusLabel = "Forwarding to ${targetBot.title}…"
+        setThreadAiState(
+            targetBot.id,
+            AiStreamState.Streaming(
+                threadId = targetBot.id,
+                partialText = "",
+                statusLabel = "Processing handoff from ${sourceThread.title}…"
+            )
         )
-        viewModelScope.launch {
+        activeJobsByThread[targetBot.id]?.cancel()
+        activeJobsByThread[targetBot.id] = viewModelScope.launch {
             try {
-                val (resolved, _) = repository.forwardMessageToBot(
+                val (resolved, reply) = repository.forwardMessageToBot(
                     sourceThread = sourceThread,
                     message = message,
                     targetThreadId = targetThreadId,
@@ -670,20 +926,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     modelTier = resolvedEngine.geminiTier,
                     activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
                 )
-                aiStateFlow.value = AiStreamState.Idle
+                setThreadAiState(targetBot.id, AiStreamState.Idle)
                 if (openAfter) {
                     repository.setActiveThreadId(resolved.id)
                 }
                 recordActivity("Forwarded Reply", "${sourceThread.title} → ${resolved.title}")
+                notifyTaskDone(resolved.id, resolved.title, reply)
                 _toastEvents.tryEmit("Forwarded to ${resolved.title}")
             } catch (e: CancellationException) {
+                setThreadAiState(targetBot.id, AiStreamState.Idle)
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Forward to bot failed", e)
                 val msg = e.localizedMessage ?: "Failed to forward message"
-                aiStateFlow.value = AiStreamState.Error(sourceThread.id, msg)
+                setThreadAiState(targetBot.id, AiStreamState.Error(targetBot.id, msg))
                 recordActivity("Forward Error", msg, isError = true)
                 _toastEvents.tryEmit(msg)
+            } finally {
+                activeJobsByThread.remove(targetBot.id)
             }
         }
     }
@@ -705,23 +965,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun stopGenerating() {
-        val currentState = aiStateFlow.value
+    fun stopGenerating(targetThreadId: String? = null) {
         val activeThread = uiState.value.activeThread
-        activeStreamJob?.cancel()
-        activeStreamJob = null
-        aiStateFlow.value = AiStreamState.Idle
+        val threadId = targetThreadId ?: activeThread?.id ?: return
+        val currentState = threadAiStatesFlow.value[threadId]
+        activeJobsByThread.remove(threadId)?.cancel()
+        repository.approvalCoordinator.cancelThreadApprovals(threadId)
+        setThreadAiState(threadId, AiStreamState.Idle)
+        val threadObj = uiState.value.threads.find { it.id == threadId }
         if (currentState is AiStreamState.Streaming &&
-            activeThread != null &&
-            currentState.threadId == activeThread.id &&
+            threadObj != null &&
             currentState.partialText.isNotBlank()
         ) {
             val savedPartial = currentState.partialText
             viewModelScope.launch {
-                repository.saveStoppedPartialReply(activeThread, savedPartial)
+                repository.saveStoppedPartialReply(threadObj, savedPartial)
             }
         }
-        _toastEvents.tryEmit("Generation stopped")
+        _toastEvents.tryEmit("Stopped ${threadObj?.title ?: "bot"}")
     }
 
     fun enhanceBotMessage(message: ChatMessage) = runBotReplyTransform(message, BotReplyTransformMode.ENHANCE)
@@ -890,13 +1151,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Structured review timed out", e)
                 val msg = "Structured review timed out. Please retry."
-                aiStateFlow.value = AiStreamState.Error(thread.id, msg)
+                setThreadAiState(thread.id, AiStreamState.Error(thread.id, msg))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Structured review failed", e)
                 val msg = e.localizedMessage ?: "Structured review failed."
-                aiStateFlow.value = AiStreamState.Error(thread.id, msg)
+                setThreadAiState(thread.id, AiStreamState.Error(thread.id, msg))
             } finally {
                 isTriageRunningFlow.value = false
             }
@@ -904,7 +1165,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun dismissError() {
-        aiStateFlow.value = AiStreamState.Idle
+        val threadId = uiState.value.activeThread?.id ?: return
+        setThreadAiState(threadId, AiStreamState.Idle)
     }
 
     fun updateSystemInstruction(threadId: String, instruction: String) {
@@ -926,7 +1188,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         avatarShape: BotAvatarShape,
         accentHex: Long,
         instruction: String,
-        avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH
+        avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
+        agentKind: CodingAgentKind? = null,
+        workspaceFolder: String? = null,
+        approvalPolicy: ToolApprovalPolicy? = null,
+        groupMemberIds: List<String>? = null
     ) {
         if (title.isBlank()) {
             _toastEvents.tryEmit("Bot name is required")
@@ -940,10 +1206,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 avatarShape = avatarShape,
                 accentHex = accentHex,
                 instruction = instruction.ifBlank {
-                    "You are $title, a helpful general, coding, and app-building assistant in BinnyLab."
+                    "You are $title, a helpful general, coding, and app-building assistant in OpenCode Bot."
                 },
-                avatarStyle = avatarStyle
+                avatarStyle = avatarStyle,
+                agentKind = agentKind,
+                workspaceFolder = workspaceFolder,
+                approvalPolicy = approvalPolicy,
+                groupMemberIds = groupMemberIds
             )
+            refreshWorkspaceFiles()
             _toastEvents.tryEmit("Saved ${title.trim()}")
             recordActivity("Bot Updated", "Updated profile for ${title.trim()}")
         }
@@ -975,35 +1246,55 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             _toastEvents.tryEmit("Delegation task cannot be empty")
             return
         }
-        val tier = uiState.value.preferredModelTier
-        val activeOpenAi = uiState.value.activeOpenAiEndpoint
-        viewModelScope.launch {
-            aiStateFlow.value = AiStreamState.Streaming(
+        val stateSnapshot = uiState.value
+        val targetBot = stateSnapshot.threads.find { it.id == targetThreadId }
+        val resolvedEngine = if (targetBot != null) {
+            resolveBotEngine(
+                thread = targetBot,
+                endpoints = stateSnapshot.endpoints,
+                sectionWorkflows = stateSnapshot.sectionWorkflows,
+                customSections = stateSnapshot.customSections,
+                globalActiveOpenAiId = stateSnapshot.activeOpenAiEndpointId,
+                globalGeminiTier = stateSnapshot.preferredModelTier
+            )
+        } else null
+        val tier = resolvedEngine?.geminiTier ?: stateSnapshot.preferredModelTier
+        val activeOpenAi = resolvedEngine?.openAiEndpoint ?: stateSnapshot.activeOpenAiEndpoint
+
+        setThreadAiState(
+            targetThreadId,
+            AiStreamState.Streaming(
                 threadId = targetThreadId,
                 partialText = "",
                 statusLabel = "Running delegated team task…"
             )
+        )
+        activeJobsByThread[targetThreadId]?.cancel()
+        activeJobsByThread[targetThreadId] = viewModelScope.launch {
             try {
-                val (bot, _) = repository.delegateTaskToBot(
+                val (bot, reply) = repository.delegateTaskToBot(
                     targetThreadId = targetThreadId,
                     task = trimmedTask,
                     modelTier = tier,
                     activeOpenAiEndpoint = activeOpenAi
                 )
-                aiStateFlow.value = AiStreamState.Idle
+                setThreadAiState(targetThreadId, AiStreamState.Idle)
                 if (openAfter) {
                     repository.setActiveThreadId(bot.id)
                 }
-                recordActivity("Team Task Completed", "${bot.title} finished delegated task")
+                notifyTaskDone(bot.id, bot.title, reply)
                 _toastEvents.tryEmit("${bot.title} completed the delegated task")
             } catch (e: CancellationException) {
+                setThreadAiState(targetThreadId, AiStreamState.Idle)
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Team delegation failed", e)
                 val msg = e.localizedMessage ?: "Team delegation failed"
-                aiStateFlow.value = AiStreamState.Error(targetThreadId, msg)
+                setThreadAiState(targetThreadId, AiStreamState.Error(targetThreadId, msg))
                 recordActivity("Delegation Failed", msg, isError = true)
                 _toastEvents.tryEmit(msg)
+            } finally {
+                activeJobsByThread.remove(targetThreadId)
             }
         }
     }
@@ -1160,7 +1451,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val thread = uiState.value.activeThread ?: return
         viewModelScope.launch {
             repository.clearThreadMessages(thread.id)
-            aiStateFlow.value = AiStreamState.Idle
+            setThreadAiState(thread.id, AiStreamState.Idle)
             _toastEvents.tryEmit("Cleared ${thread.title} history")
         }
     }
@@ -1173,7 +1464,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         systemInstruction: String,
         avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
         sectionName: String? = null,
-        assignedEndpointId: String? = null
+        assignedEndpointId: String? = null,
+        agentKind: CodingAgentKind = CodingAgentKind.OPENCODE,
+        workspaceFolder: String? = null,
+        approvalPolicy: ToolApprovalPolicy = ToolApprovalPolicy.ASK_SENSITIVE
     ) {
         if (title.isBlank()) {
             _toastEvents.tryEmit("Bot name is required")
@@ -1186,15 +1480,49 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 avatarShape = shape,
                 accentHex = accentHex,
                 systemInstruction = systemInstruction.ifBlank {
-                    "You are $title, a helpful general, coding, and app-building assistant in BinnyLab."
+                    "You are $title, a helpful general, coding, and app-building assistant in OpenCode Bot."
                 },
                 avatarStyle = avatarStyle,
                 sectionName = sectionName,
-                assignedEndpointId = assignedEndpointId
+                assignedEndpointId = assignedEndpointId,
+                agentKind = agentKind,
+                workspaceFolder = workspaceFolder,
+                approvalPolicy = approvalPolicy
             )
             repository.setActiveThreadId(created.id)
-            recordActivity("New Specialist Created", "Added ${created.title} (${created.roleLabel})")
+            recordActivity("New Specialist Created", "Added ${created.title} (${agentKind.displayName})")
             _toastEvents.tryEmit("Created ${created.title}")
+        }
+    }
+
+    fun createGroupChat(
+        title: String,
+        subtitle: String,
+        memberThreadIds: List<String>,
+        accentHex: Long = 0xFF7B61FFL,
+        systemInstruction: String = "",
+        workspaceFolder: String? = null
+    ) {
+        if (title.isBlank()) {
+            _toastEvents.tryEmit("Group chat name is required")
+            return
+        }
+        if (memberThreadIds.size < 2) {
+            _toastEvents.tryEmit("Select at least 2 bots for a group chat")
+            return
+        }
+        viewModelScope.launch {
+            val created = repository.createGroupChat(
+                title = title,
+                roleLabel = subtitle,
+                memberIds = memberThreadIds,
+                accentHex = accentHex,
+                systemInstruction = systemInstruction,
+                workspaceFolder = workspaceFolder
+            )
+            repository.setActiveThreadId(created.id)
+            recordActivity("Group Chat Created", "${created.title} (${memberThreadIds.size} bots)")
+            _toastEvents.tryEmit("Created group ${created.title}")
         }
     }
 
@@ -1553,9 +1881,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private data class InteractiveBundle(
         val query: String,
         val searchVisible: Boolean,
-        val aiState: AiStreamState,
+        val threadStates: Map<String, AiStreamState>,
         val triageRunning: Boolean,
         val bitmap: Bitmap?
+    )
+
+    private data class LiveCollabBundle(
+        val approvals: List<PendingToolApproval>,
+        val remoteDesktop: RemoteDesktopUiState,
+        val transformState: MessageTransformState?
     )
 
     // Live Computer, Terminal, Files, Browser & Memory actions
@@ -1774,6 +2108,246 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
 
 
+    // Secure Remote Computer Screen & Control
+    fun connectRemoteComputer(
+        hostUrl: String,
+        label: String,
+        allowInsecureLan: Boolean,
+        bearerToken: String?,
+        clearToken: Boolean = false
+    ) {
+        val validation = RemoteComputerConfig.validateHostUrl(hostUrl, allowInsecureLan)
+        if (!validation.isValid) {
+            remoteDesktopFlow.update {
+                it.copy(
+                    isConnecting = false,
+                    isConnected = false,
+                    errorMessage = validation.message,
+                    securityLevel = validation.securityLevel
+                )
+            }
+            _toastEvents.tryEmit(validation.message)
+            return
+        }
+        viewModelScope.launch {
+            remoteDesktopFlow.update {
+                it.copy(
+                    isConnecting = true,
+                    errorMessage = null,
+                    securityLevel = validation.securityLevel
+                )
+            }
+            repository.saveRemoteComputerConfig(
+                hostUrl = validation.normalizedUrl,
+                label = label,
+                allowInsecureLan = allowInsecureLan,
+                bearerToken = bearerToken,
+                clearToken = clearToken
+            )
+            val token = repository.getRemoteToken()
+            runCatching {
+                val health = repository.remoteBridge.checkHealth(
+                    hostUrl = validation.normalizedUrl,
+                    allowInsecureLan = allowInsecureLan,
+                    bearerToken = token
+                )
+                val firstFrame = runCatching {
+                    repository.remoteBridge.fetchScreenFrame(
+                        hostUrl = validation.normalizedUrl,
+                        allowInsecureLan = allowInsecureLan,
+                        bearerToken = token
+                    )
+                }.getOrNull()
+                health to firstFrame
+            }.onSuccess { (health, frame) ->
+                remoteDesktopFlow.update {
+                    it.copy(
+                        isConnecting = false,
+                        isConnected = true,
+                        isStreamingScreen = true,
+                        health = health,
+                        screenBitmap = frame?.bitmap ?: it.screenBitmap,
+                        screenLatencyMs = frame?.latencyMs ?: health.latencyMs,
+                        securityLevel = validation.securityLevel,
+                        errorMessage = null
+                    )
+                }
+                startRemoteScreenPolling()
+                recordActivity("Remote Host Connected", "${health.hostname} (${validation.securityLevel.label})")
+                _toastEvents.tryEmit("Connected to ${health.hostname}")
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to connect to remote host"
+                remoteDesktopFlow.update {
+                    it.copy(
+                        isConnecting = false,
+                        isConnected = false,
+                        isStreamingScreen = false,
+                        errorMessage = msg
+                    )
+                }
+                recordActivity("Remote Host Error", msg, isError = true)
+                _toastEvents.tryEmit(msg)
+            }
+        }
+    }
+
+    fun disconnectRemoteComputer() {
+        remoteScreenPollJob?.cancel()
+        remoteScreenPollJob = null
+        remoteDesktopFlow.update {
+            it.copy(
+                isConnecting = false,
+                isConnected = false,
+                isStreamingScreen = false
+            )
+        }
+        _toastEvents.tryEmit("Disconnected remote session")
+    }
+
+    fun refreshRemoteScreenNow() {
+        val state = uiState.value.remoteDesktopState
+        if (!state.isConnected) return
+        viewModelScope.launch {
+            val token = repository.getRemoteToken()
+            runCatching {
+                repository.remoteBridge.fetchScreenFrame(
+                    hostUrl = state.config.hostUrl,
+                    allowInsecureLan = state.config.allowInsecureLan,
+                    bearerToken = token
+                )
+            }.onSuccess { frame ->
+                remoteDesktopFlow.update {
+                    it.copy(
+                        screenBitmap = frame.bitmap,
+                        screenLatencyMs = frame.latencyMs,
+                        errorMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startRemoteScreenPolling() {
+        remoteScreenPollJob?.cancel()
+        remoteScreenPollJob = viewModelScope.launch {
+            while (isActive) {
+                val snap = uiState.value.remoteDesktopState
+                if (!snap.isConnected || !snap.isStreamingScreen) break
+                val token = repository.getRemoteToken()
+                runCatching {
+                    repository.remoteBridge.fetchScreenFrame(
+                        hostUrl = snap.config.hostUrl,
+                        allowInsecureLan = snap.config.allowInsecureLan,
+                        bearerToken = token
+                    )
+                }.onSuccess { frame ->
+                    remoteDesktopFlow.update {
+                        it.copy(
+                            screenBitmap = frame.bitmap,
+                            screenLatencyMs = frame.latencyMs,
+                            errorMessage = null
+                        )
+                    }
+                }.onFailure { err ->
+                    remoteDesktopFlow.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Frame fetch interrupted")
+                    }
+                }
+                delay(snap.config.pollIntervalMs.toLong().coerceIn(400L, 5_000L))
+            }
+        }
+    }
+
+    fun sendRemotePointerEvent(action: String, normalizedX: Float, normalizedY: Float) {
+        val state = uiState.value.remoteDesktopState
+        if (!state.isConnected) return
+        viewModelScope.launch {
+            val token = repository.getRemoteToken()
+            runCatching {
+                repository.remoteBridge.sendPointerEvent(
+                    hostUrl = state.config.hostUrl,
+                    allowInsecureLan = state.config.allowInsecureLan,
+                    bearerToken = token,
+                    action = action,
+                    normalizedX = normalizedX,
+                    normalizedY = normalizedY
+                )
+            }.onSuccess {
+                refreshRemoteScreenNow()
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Pointer command failed")
+            }
+        }
+    }
+
+    fun sendRemoteKeyOrText(key: String? = null, text: String? = null) {
+        val state = uiState.value.remoteDesktopState
+        if (!state.isConnected) return
+        viewModelScope.launch {
+            val token = repository.getRemoteToken()
+            runCatching {
+                repository.remoteBridge.sendKeyOrText(
+                    hostUrl = state.config.hostUrl,
+                    allowInsecureLan = state.config.allowInsecureLan,
+                    bearerToken = token,
+                    key = key,
+                    text = text
+                )
+            }.onSuccess {
+                refreshRemoteScreenNow()
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Key input failed")
+            }
+        }
+    }
+
+    fun runRemoteShellCommand(rawCommand: String) {
+        val cmd = rawCommand.trim()
+        val state = uiState.value.remoteDesktopState
+        if (cmd.isEmpty() || !state.isConnected) return
+        viewModelScope.launch {
+            remoteDesktopFlow.update { it.copy(isRunningRemoteShell = true) }
+            val token = repository.getRemoteToken()
+            runCatching {
+                repository.remoteBridge.runRemoteShell(
+                    hostUrl = state.config.hostUrl,
+                    allowInsecureLan = state.config.allowInsecureLan,
+                    bearerToken = token,
+                    command = cmd
+                )
+            }.onSuccess { res ->
+                val resultEntry = ShellCommandResult(
+                    command = cmd,
+                    output = res.output.ifBlank { "(exit ${res.exitCode})" },
+                    isSuccess = res.exitCode == 0,
+                    workingDir = state.health?.hostname ?: "remote",
+                    durationMs = res.latencyMs
+                )
+                remoteDesktopFlow.update {
+                    it.copy(
+                        isRunningRemoteShell = false,
+                        remoteShellHistory = (it.remoteShellHistory + resultEntry).takeLast(30)
+                    )
+                }
+                refreshRemoteScreenNow()
+            }.onFailure { err ->
+                val failEntry = ShellCommandResult(
+                    command = cmd,
+                    output = err.localizedMessage ?: "Remote command error",
+                    isSuccess = false,
+                    workingDir = "remote",
+                    durationMs = 0L
+                )
+                remoteDesktopFlow.update {
+                    it.copy(
+                        isRunningRemoteShell = false,
+                        remoteShellHistory = (it.remoteShellHistory + failEntry).takeLast(30)
+                    )
+                }
+            }
+        }
+    }
+
     private data class AgentExtrasBundle(
         val memories: List<BotMemory>,
         val memoryCountsByThread: Map<String, Int>,
@@ -1783,4 +2357,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val endpointForm: EndpointFormState,
         val activity: List<WorkspaceActivityEvent>
     )
+
+    override fun onCleared() {
+        super.onCleared()
+        remoteScreenPollJob?.cancel()
+        activeJobsByThread.values.forEach { it.cancel() }
+        activeJobsByThread.clear()
+    }
 }

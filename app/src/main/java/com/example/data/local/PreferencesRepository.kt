@@ -10,9 +10,12 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.ChatCollaborationHelper
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.GeminiModelTier
+import com.example.domain.model.RemoteComputerConfig
 import com.example.domain.model.SectionWorkflow
+import com.example.domain.model.ToolApprovalPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -37,7 +40,12 @@ data class WorkspacePreferences(
     val customSlashTemplates: List<CustomSlashTemplate> = emptyList(),
     val hapticsEnabled: Boolean = true,
     val reducedMotion: Boolean = false,
-    val autoScrollStreaming: Boolean = true
+    val autoScrollStreaming: Boolean = true,
+    val botAgentKinds: Map<String, CodingAgentKind> = emptyMap(),
+    val botWorkspaceFolders: Map<String, String> = emptyMap(),
+    val botApprovalPolicies: Map<String, ToolApprovalPolicy> = emptyMap(),
+    val groupMemberIdsByThread: Map<String, List<String>> = emptyMap(),
+    val remoteComputerConfig: RemoteComputerConfig = RemoteComputerConfig()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -57,12 +65,26 @@ class PreferencesRepository(private val context: Context) {
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
         val AUTO_SCROLL_STREAMING = booleanPreferencesKey("auto_scroll_streaming")
+        val BOT_AGENT_KINDS = stringPreferencesKey("bot_agent_kinds")
+        val BOT_WORKSPACE_FOLDERS = stringPreferencesKey("bot_workspace_folders")
+        val BOT_APPROVAL_POLICIES = stringPreferencesKey("bot_approval_policies")
+        val GROUP_MEMBER_IDS = stringPreferencesKey("group_member_ids_by_thread")
+        val REMOTE_HOST_URL = stringPreferencesKey("remote_host_url")
+        val REMOTE_HOST_LABEL = stringPreferencesKey("remote_host_label")
+        val REMOTE_ALLOW_LAN = booleanPreferencesKey("remote_allow_lan")
+        val REMOTE_POLL_MS = stringPreferencesKey("remote_poll_ms")
     }
 
     val preferences: Flow<WorkspacePreferences> = context.workspacePrefsDataStore.data.map { prefs ->
         val tierName = prefs[Keys.MODEL_TIER] ?: GeminiModelTier.HYDROGEN_BALANCED.name
         val tier = runCatching { GeminiModelTier.valueOf(tierName) }
             .getOrDefault(GeminiModelTier.HYDROGEN_BALANCED)
+        val rawGroupMembers = decodeStringLists(prefs[Keys.GROUP_MEMBER_IDS])
+        val seededGroups = if ("app-studio" !in rawGroupMembers) {
+            rawGroupMembers + ("app-studio" to listOf("assistant", "chief", "code-architect", "prompt-builder"))
+        } else {
+            rawGroupMembers
+        }
         WorkspacePreferences(
             activeThreadId = prefs[Keys.ACTIVE_THREAD_ID] ?: "app-studio",
             isFocusMode = prefs[Keys.IS_FOCUS_MODE] ?: false,
@@ -78,7 +100,17 @@ class PreferencesRepository(private val context: Context) {
             customSlashTemplates = decodeCustomTemplates(prefs[Keys.CUSTOM_SLASH_TEMPLATES]),
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
-            autoScrollStreaming = prefs[Keys.AUTO_SCROLL_STREAMING] ?: true
+            autoScrollStreaming = prefs[Keys.AUTO_SCROLL_STREAMING] ?: true,
+            botAgentKinds = decodeEnumAssignments(prefs[Keys.BOT_AGENT_KINDS], CodingAgentKind::class.java),
+            botWorkspaceFolders = decodeAssignments(prefs[Keys.BOT_WORKSPACE_FOLDERS]),
+            botApprovalPolicies = decodeEnumAssignments(prefs[Keys.BOT_APPROVAL_POLICIES], ToolApprovalPolicy::class.java),
+            groupMemberIdsByThread = seededGroups,
+            remoteComputerConfig = RemoteComputerConfig(
+                hostUrl = prefs[Keys.REMOTE_HOST_URL].orEmpty(),
+                label = prefs[Keys.REMOTE_HOST_LABEL].orEmpty().ifBlank { "My Workstation" },
+                allowInsecureLan = prefs[Keys.REMOTE_ALLOW_LAN] ?: false,
+                pollIntervalMs = prefs[Keys.REMOTE_POLL_MS]?.toIntOrNull()?.coerceIn(400, 10_000) ?: 1200
+            )
         )
     }
 
@@ -300,6 +332,62 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setBotAgentKind(threadId: String, kind: CodingAgentKind) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.BOT_AGENT_KINDS]).toMutableMap()
+            map[threadId] = kind.name
+            prefs[Keys.BOT_AGENT_KINDS] = encodeAssignments(map)
+        }
+    }
+
+    suspend fun setBotWorkspaceFolder(threadId: String, folderSlug: String?) {
+        val cleaned = folderSlug?.trim()
+            ?.lowercase()
+            ?.replace(Regex("[^a-z0-9_-]+"), "-")
+            ?.trim('-')
+            ?.takeIf { it.isNotEmpty() }
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.BOT_WORKSPACE_FOLDERS]).toMutableMap()
+            if (cleaned == null) {
+                map.remove(threadId)
+            } else {
+                map[threadId] = cleaned
+            }
+            prefs[Keys.BOT_WORKSPACE_FOLDERS] = encodeAssignments(map)
+        }
+    }
+
+    suspend fun setBotApprovalPolicy(threadId: String, policy: ToolApprovalPolicy) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.BOT_APPROVAL_POLICIES]).toMutableMap()
+            map[threadId] = policy.name
+            prefs[Keys.BOT_APPROVAL_POLICIES] = encodeAssignments(map)
+        }
+    }
+
+    suspend fun setGroupMemberIds(groupThreadId: String, memberIds: List<String>) {
+        val cleaned = memberIds.map { it.trim() }.filter { it.isNotEmpty() && it != groupThreadId }.distinct()
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeStringLists(prefs[Keys.GROUP_MEMBER_IDS]).toMutableMap()
+            map[groupThreadId] = cleaned
+            prefs[Keys.GROUP_MEMBER_IDS] = encodeStringLists(map)
+        }
+    }
+
+    suspend fun saveRemoteComputerConfig(
+        hostUrl: String,
+        label: String,
+        allowInsecureLan: Boolean,
+        pollIntervalMs: Int = 1200
+    ) {
+        context.workspacePrefsDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_HOST_URL] = hostUrl.trim()
+            prefs[Keys.REMOTE_HOST_LABEL] = label.trim().ifBlank { "My Workstation" }
+            prefs[Keys.REMOTE_ALLOW_LAN] = allowInsecureLan
+            prefs[Keys.REMOTE_POLL_MS] = pollIntervalMs.coerceIn(400, 10_000).toString()
+        }
+    }
+
     companion object {
         fun decodeAssignments(raw: String?): Map<String, String> {
             if (raw.isNullOrBlank()) return emptyMap()
@@ -321,6 +409,50 @@ class PreferencesRepository(private val context: Context) {
         fun encodeAssignments(map: Map<String, String>): String {
             val obj = JSONObject()
             map.forEach { (k, v) -> obj.put(k, v) }
+            return obj.toString()
+        }
+
+        fun <E : Enum<E>> decodeEnumAssignments(raw: String?, enumClass: Class<E>): Map<String, E> {
+            val strMap = decodeAssignments(raw)
+            if (strMap.isEmpty()) return emptyMap()
+            val out = linkedMapOf<String, E>()
+            val constants = enumClass.enumConstants ?: return emptyMap()
+            for ((k, v) in strMap) {
+                constants.firstOrNull { it.name == v }?.let { out[k] = it }
+            }
+            return out.toMap()
+        }
+
+        fun decodeStringLists(raw: String?): Map<String, List<String>> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val map = linkedMapOf<String, List<String>>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = obj.optJSONArray(key) ?: continue
+                    val items = buildList {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i).trim()
+                            if (item.isNotEmpty()) add(item)
+                        }
+                    }
+                    if (key.isNotBlank()) {
+                        map[key] = items
+                    }
+                }
+                map.toMap()
+            }.getOrDefault(emptyMap())
+        }
+
+        fun encodeStringLists(map: Map<String, List<String>>): String {
+            val obj = JSONObject()
+            map.forEach { (key, list) ->
+                val arr = JSONArray()
+                list.forEach { arr.put(it) }
+                obj.put(key, arr)
+            }
             return obj.toString()
         }
 

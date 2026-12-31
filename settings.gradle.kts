@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "BinnyLab"
+rootProject.name = "OpenCode Bot"
 
 include(":app")

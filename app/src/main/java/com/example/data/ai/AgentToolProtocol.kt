@@ -2,7 +2,9 @@ package com.example.data.ai
 
 import com.example.domain.model.BotMemory
 import com.example.domain.model.BotThread
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.SectionWorkflow
+import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.ToolCallRequest
 import com.example.domain.model.ToolExecutionResult
 import com.example.domain.model.resolveBotSection
@@ -23,7 +25,11 @@ object AgentToolProtocol {
         existingBots: List<BotThread>,
         allowSpawningAndHelpers: Boolean = true,
         customSections: Set<String> = emptySet(),
-        sectionWorkflow: SectionWorkflow? = null
+        sectionWorkflow: SectionWorkflow? = null,
+        agentKind: CodingAgentKind = CodingAgentKind.GEMINI_NATIVE,
+        workspaceFolder: String = "",
+        approvalPolicy: ToolApprovalPolicy = ToolApprovalPolicy.ASK_SENSITIVE,
+        groupMemberNames: List<String> = emptyList()
     ): String = buildString {
         appendLine(baseInstruction.trim())
         if (sectionWorkflow != null &&
@@ -39,8 +45,14 @@ object AgentToolProtocol {
             }
         }
         appendLine()
-        appendLine("## Persistent Identity & Memory ($botTitle)")
-        appendLine("You operate in ONE ongoing thread with persistent memory, history, and a live sandboxed computer.")
+        appendLine("## Coding Agent Runtime & Dedicated Workspace ($botTitle)")
+        val folderDisplay = workspaceFolder.trim().ifBlank { botTitle.lowercase().replace(Regex("[^a-z0-9_-]+"), "-") }
+        appendLine(agentKind.buildAgentRuntimeBanner(folderDisplay))
+        appendLine("Tool permission mode: ${approvalPolicy.displayLabel}")
+        if (groupMemberNames.isNotEmpty()) {
+            appendLine("Active group chat participants: ${groupMemberNames.joinToString(", ")}")
+        }
+        appendLine("You operate in ONE ongoing thread with persistent memory, history, and a live sandboxed workspace.")
         if (memories.isEmpty()) {
             appendLine("Saved memories: (none yet)")
         } else {

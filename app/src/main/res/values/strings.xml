@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">BinnyLab</string>
-    <string name="workspace_title">Workspace — Chat, Coding &amp; Apps</string>
+    <string name="app_name">OpenCode Bot</string>
+    <string name="workspace_title">OpenCode Bot — Agents &amp; Workspace</string>
     <string name="focused_chat_title">Focused Chat</string>
     <string name="search_bots_placeholder">Search bots &amp; chats…</string>
     <string name="no_messages_yet">No messages yet</string>
@@ -127,4 +127,27 @@
     <string name="script_console_ask_bot">Send script and output to bot</string>
     <string name="script_console_hint">Sandboxed Python subset (json, re, math, base64, hashlib, open) &amp; Bash (loops, conditionals, shell).</string>
     <string name="cd_run_code_in_console">Run script in Bot Desktop console</string>
+    <string name="notif_channel_approvals_name">Permission Requests</string>
+    <string name="notif_channel_approvals_desc">High-priority prompts when a bot requests approval to run a tool or command.</string>
+    <string name="notif_channel_completions_name">Task Completions</string>
+    <string name="notif_channel_completions_desc">Alerts when a background bot or group workflow finishes its task.</string>
+    <string name="notif_approval_title">Permission needed: %1$s</string>
+    <string name="notif_completion_title">%1$s finished</string>
+    <string name="notif_completion_fallback">Task completed.</string>
+    <string name="menu_new_group_chat">New Group Chat</string>
+    <string name="menu_ask_review_help">Ask Bot to Review / Help</string>
+    <string name="cd_ask_review_help">Ask another bot to review or help with this thread</string>
+    <string name="approval_approve">Approve</string>
+    <string name="approval_always_allow">Always Allow Bot</string>
+    <string name="approval_deny">Deny</string>
+    <string name="cd_remote_connect">Connect or configure remote computer</string>
+    <string name="create_bot_agent_label">Agent Runtime</string>
+    <string name="create_bot_workspace_label">Workspace Folder</string>
+    <string name="create_bot_approval_label">Tool Approval Mode</string>
+    <string name="approval_card_title">Tool Approval Request</string>
+    <string name="create_group_title">New Group Chat</string>
+    <string name="create_group_members_label">Select Bot Members (min 2)</string>
+    <string name="ask_review_dialog_title">Ask Bot to Review / Help</string>
+    <string name="remote_connect">Connect</string>
+    <string name="remote_disconnect">Disconnect</string>
 </resources>

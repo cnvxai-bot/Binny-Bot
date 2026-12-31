@@ -94,7 +94,8 @@ enum class MessageSenderType {
     BOT,
     STATUS_CARD,
     ANALYSIS_CARD,
-    TOOL_CARD
+    TOOL_CARD,
+    APPROVAL_CARD
 }
 
 object WorkspaceSections {
@@ -160,8 +161,19 @@ data class BotThread(
     val sortOrder: Int,
     val avatarStyle: BotAvatarStyle = BotAvatarStyle.PLUSH,
     val assignedSection: String? = null,
-    val assignedEndpointId: String? = null
-)
+    val assignedEndpointId: String? = null,
+    val agentKind: CodingAgentKind = CodingAgentKind.GEMINI_NATIVE,
+    val workspaceFolder: String = "",
+    val approvalPolicy: ToolApprovalPolicy = ToolApprovalPolicy.ASK_SENSITIVE,
+    val groupMemberIds: List<String> = emptyList()
+) {
+    val effectiveWorkspaceSlug: String
+        get() = workspaceFolder.trim()
+            .lowercase()
+            .replace(Regex("[^a-z0-9_-]+"), "-")
+            .trim('-')
+            .ifBlank { id }
+}
 
 fun resolveBotEngine(
     thread: BotThread,

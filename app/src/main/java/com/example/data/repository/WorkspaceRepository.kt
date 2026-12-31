@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.graphics.Bitmap
 import com.example.data.ai.AgentToolExecutor
 import com.example.data.ai.AgentToolProtocol
+import com.example.data.ai.ApprovalCoordinator
 import com.example.data.ai.GeminiWorkspaceService
 import com.example.data.ai.OpenAiCompatibleService
 import com.example.data.ai.OpenAiModelsResult
@@ -20,6 +21,10 @@ import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.data.network.EndpointProbeResult
 import com.example.data.network.EndpointProbeService
+import com.example.data.network.RemoteComputerBridgeService
+import com.example.domain.model.ApprovalCardPayload
+import com.example.domain.model.ApprovalCardStatus
+import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotMemory
 import com.example.domain.model.BotReplyTransformMode
@@ -27,6 +32,7 @@ import com.example.domain.model.BotThread
 import com.example.domain.model.BrowseResult
 import com.example.domain.model.ChatCollaborationHelper
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.CustomSlashTemplate
 import com.example.domain.model.EndpointConfig
 import com.example.domain.model.EndpointType
@@ -36,16 +42,23 @@ import com.example.domain.model.GeminiModelTier
 import com.example.domain.model.MarkdownParser
 import com.example.domain.model.MessageSenderType
 import com.example.domain.model.MessageThinkingHelper
+import com.example.domain.model.PendingToolApproval
+import com.example.domain.model.RemoteComputerConfig
 import com.example.domain.model.ReportFormat
 import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.StructuredTriageResult
 import com.example.domain.model.ThreadReportExporter
+import com.example.domain.model.ToolApprovalPolicy
+import com.example.domain.model.ToolCallRequest
 import com.example.domain.model.ToolExecutionLog
 import com.example.domain.model.WorkspaceFileEntry
 import com.example.domain.model.resolveBotEngine
 import com.example.domain.model.resolveBotSection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -66,7 +79,9 @@ class WorkspaceRepository(
     val fileWorkspace: BotFileWorkspace,
     val shellRunner: SandboxedShellRunner = SandboxedShellRunner(fileWorkspace),
     val webBrowser: SafeWebBrowserService = SafeWebBrowserService(),
-    val scriptRunner: SandboxedScriptRunner = SandboxedScriptRunner(fileWorkspace, shellRunner)
+    val scriptRunner: SandboxedScriptRunner = SandboxedScriptRunner(fileWorkspace, shellRunner),
+    val approvalCoordinator: ApprovalCoordinator = ApprovalCoordinator(),
+    val remoteBridge: RemoteComputerBridgeService = RemoteComputerBridgeService()
 ) {
     init {
         shellRunner.scriptRunner = scriptRunner
@@ -141,7 +156,11 @@ class WorkspaceRepository(
         avatarShape: BotAvatarShape,
         accentHex: Long,
         instruction: String,
-        avatarStyle: com.example.domain.model.BotAvatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH
+        avatarStyle: com.example.domain.model.BotAvatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH,
+        agentKind: CodingAgentKind? = null,
+        workspaceFolder: String? = null,
+        approvalPolicy: ToolApprovalPolicy? = null,
+        groupMemberIds: List<String>? = null
     ) {
         dao.updateThreadProfile(
             threadId = threadId,
@@ -152,7 +171,85 @@ class WorkspaceRepository(
             instruction = instruction.trim()
         )
         prefsRepo.setBotAvatarStyle(threadId, avatarStyle)
+        if (agentKind != null) {
+            prefsRepo.setBotAgentKind(threadId, agentKind)
+        }
+        if (workspaceFolder != null) {
+            prefsRepo.setBotWorkspaceFolder(threadId, workspaceFolder)
+            fileWorkspace.setCustomWorkspaceFolder(threadId, workspaceFolder)
+        }
+        if (approvalPolicy != null) {
+            prefsRepo.setBotApprovalPolicy(threadId, approvalPolicy)
+        }
+        if (groupMemberIds != null) {
+            prefsRepo.setGroupMemberIds(threadId, groupMemberIds)
+        }
     }
+
+    suspend fun setBotApprovalPolicy(threadId: String, policy: ToolApprovalPolicy) {
+        prefsRepo.setBotApprovalPolicy(threadId, policy)
+    }
+
+    suspend fun setGroupMemberIds(groupThreadId: String, memberIds: List<String>) {
+        prefsRepo.setGroupMemberIds(groupThreadId, memberIds)
+    }
+
+    suspend fun resolveToolApproval(
+        approvalId: String,
+        threadId: String,
+        resolution: ApprovalResolution
+    ) {
+        val status = when (resolution) {
+            ApprovalResolution.APPROVE_ONCE -> ApprovalCardStatus.APPROVED
+            ApprovalResolution.APPROVE_ALWAYS_BOT -> ApprovalCardStatus.ALWAYS_APPROVED
+            ApprovalResolution.DENY -> ApprovalCardStatus.DENIED
+        }
+        val messages = dao.getMessagesSnapshot(threadId)
+        val matchingMsg = messages.lastOrNull {
+            it.senderType == MessageSenderType.APPROVAL_CARD.name && it.actionLabel == approvalId
+        }
+        if (matchingMsg != null) {
+            val existingPayload = ApprovalCardPayload.decode(matchingMsg.content)
+            if (existingPayload != null) {
+                val updated = existingPayload.copy(
+                    status = status,
+                    decidedAt = System.currentTimeMillis()
+                )
+                dao.updateMessageContentAndAction(
+                    messageId = matchingMsg.id,
+                    content = updated.encode(),
+                    actionLabel = approvalId
+                )
+            }
+        }
+        if (resolution == ApprovalResolution.APPROVE_ALWAYS_BOT) {
+            prefsRepo.setBotApprovalPolicy(threadId, ToolApprovalPolicy.AUTO_APPROVE)
+        }
+        approvalCoordinator.resolve(approvalId, resolution)
+    }
+
+    suspend fun saveRemoteComputerConfig(
+        hostUrl: String,
+        label: String,
+        allowInsecureLan: Boolean,
+        bearerToken: String?,
+        clearToken: Boolean = false
+    ) {
+        prefsRepo.saveRemoteComputerConfig(hostUrl, label, allowInsecureLan)
+        when {
+            clearToken -> credentialStore.deleteApiKey(RemoteComputerConfig.REMOTE_TOKEN_CREDENTIAL_ID)
+            !bearerToken.isNullOrBlank() -> credentialStore.saveApiKey(
+                RemoteComputerConfig.REMOTE_TOKEN_CREDENTIAL_ID,
+                bearerToken.trim()
+            )
+        }
+    }
+
+    fun getRemoteToken(): String? =
+        credentialStore.getApiKey(RemoteComputerConfig.REMOTE_TOKEN_CREDENTIAL_ID)
+
+    fun hasRemoteToken(): Boolean =
+        credentialStore.hasApiKey(RemoteComputerConfig.REMOTE_TOKEN_CREDENTIAL_ID)
 
     suspend fun setBotNotificationsEnabled(threadId: String, enabled: Boolean) {
         prefsRepo.setBotNotificationsEnabled(threadId, enabled)
@@ -383,7 +480,10 @@ class WorkspaceRepository(
         initialMessage: String? = null,
         avatarStyle: com.example.domain.model.BotAvatarStyle = com.example.domain.model.BotAvatarStyle.PLUSH,
         sectionName: String? = null,
-        assignedEndpointId: String? = null
+        assignedEndpointId: String? = null,
+        agentKind: CodingAgentKind = CodingAgentKind.GEMINI_NATIVE,
+        workspaceFolder: String? = null,
+        approvalPolicy: ToolApprovalPolicy = ToolApprovalPolicy.ASK_SENSITIVE
     ): BotThread {
         val id = title.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
@@ -394,10 +494,11 @@ class WorkspaceRepository(
         val preview = initialMessage?.replace('\n', ' ')?.take(48) ?: "No messages yet"
         val cleanedSection = sectionName?.trim()?.takeIf { it.isNotEmpty() }
         val cleanedEndpoint = assignedEndpointId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanedFolder = workspaceFolder?.trim()?.takeIf { it.isNotEmpty() } ?: id
         val bot = BotThread(
             id = id,
             title = title.trim(),
-            roleLabel = roleLabel.trim().ifBlank { "Custom Specialist" },
+            roleLabel = roleLabel.trim().ifBlank { "${agentKind.shortBadge} Specialist" },
             avatarShape = avatarShape,
             accentHex = accentHex,
             isFeatured = false,
@@ -408,10 +509,17 @@ class WorkspaceRepository(
             sortOrder = currentCount + 1,
             avatarStyle = avatarStyle,
             assignedSection = cleanedSection,
-            assignedEndpointId = cleanedEndpoint
+            assignedEndpointId = cleanedEndpoint,
+            agentKind = agentKind,
+            workspaceFolder = cleanedFolder,
+            approvalPolicy = approvalPolicy
         )
         dao.upsertThread(bot.toEntity())
         prefsRepo.setBotAvatarStyle(bot.id, avatarStyle)
+        prefsRepo.setBotAgentKind(bot.id, agentKind)
+        prefsRepo.setBotWorkspaceFolder(bot.id, cleanedFolder)
+        prefsRepo.setBotApprovalPolicy(bot.id, approvalPolicy)
+        fileWorkspace.setCustomWorkspaceFolder(bot.id, cleanedFolder)
         if (cleanedSection != null) {
             moveBotToSection(bot.id, cleanedSection)
         }
@@ -433,14 +541,59 @@ class WorkspaceRepository(
         return bot
     }
 
+    suspend fun createGroupChat(
+        title: String,
+        roleLabel: String,
+        memberIds: List<String>,
+        accentHex: Long,
+        systemInstruction: String,
+        sectionName: String? = null,
+        workspaceFolder: String? = null
+    ): BotThread {
+        val id = "group-" + title.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifBlank { "crew" } + "-" + UUID.randomUUID().toString().take(4)
+
+        val cleanedMembers = memberIds.distinct()
+        val currentCount = dao.getThreadCount()
+        val cleanedSection = sectionName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: com.example.domain.model.WorkspaceSections.APP_BUILDING
+        val cleanedFolder = workspaceFolder?.trim()?.takeIf { it.isNotEmpty() } ?: id
+        val group = BotThread(
+            id = id,
+            title = title.trim(),
+            roleLabel = roleLabel.trim().ifBlank { "Group Chat (${cleanedMembers.size} bots)" },
+            avatarShape = BotAvatarShape.GROUP_CLUSTER,
+            accentHex = accentHex,
+            isFeatured = false,
+            isGroup = true,
+            systemInstruction = systemInstruction.trim(),
+            timestampLabel = formatCurrentTime(),
+            lastPreview = "Group ready (${cleanedMembers.size} members)",
+            sortOrder = currentCount + 1,
+            assignedSection = cleanedSection,
+            workspaceFolder = cleanedFolder,
+            groupMemberIds = cleanedMembers
+        )
+        dao.upsertThread(group.toEntity())
+        prefsRepo.setGroupMemberIds(group.id, cleanedMembers)
+        prefsRepo.setBotWorkspaceFolder(group.id, cleanedFolder)
+        fileWorkspace.setCustomWorkspaceFolder(group.id, cleanedFolder)
+        moveBotToSection(group.id, cleanedSection)
+        return group
+    }
+
     suspend fun sendUserMessageAndStreamReply(
         thread: BotThread,
         userText: String,
         attachedBitmap: Bitmap?,
         modelTier: GeminiModelTier,
         activeOpenAiEndpoint: EndpointConfig?,
-        onStreamingUpdate: (String, String?) -> Unit
-    ) {
+        onStreamingUpdate: (String, String?) -> Unit,
+        onApprovalRequested: ((PendingToolApproval) -> Unit)? = null,
+        onApprovalResolved: ((String) -> Unit)? = null
+    ): String {
         val historySnapshot = dao.getMessagesSnapshot(thread.id).map { it.toDomain() }
             .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
             .toMutableList()
@@ -474,6 +627,11 @@ class WorkspaceRepository(
             currentPrefs.customSections
         )
         val activeWorkflow = currentPrefs.sectionWorkflows[resolvedSectionName]
+        val agentKind = currentPrefs.botAgentKinds[thread.id] ?: thread.agentKind
+        val workspaceSlug = currentPrefs.botWorkspaceFolders[thread.id] ?: thread.effectiveWorkspaceSlug
+        var approvalPolicy = currentPrefs.botApprovalPolicies[thread.id] ?: thread.approvalPolicy
+        fileWorkspace.syncCustomWorkspaceFolders(currentPrefs.botWorkspaceFolders)
+
         for (step in 0 until MAX_TOOL_STEPS) {
             val memories = dao.getMemoriesSnapshot(thread.id).map { it.toDomain() }
             val workspaceListing = withContext(Dispatchers.IO) {
@@ -493,7 +651,10 @@ class WorkspaceRepository(
                 existingBots = existingBots,
                 allowSpawningAndHelpers = true,
                 customSections = currentPrefs.customSections,
-                sectionWorkflow = activeWorkflow
+                sectionWorkflow = activeWorkflow,
+                agentKind = agentKind,
+                workspaceFolder = workspaceSlug,
+                approvalPolicy = approvalPolicy
             )
 
             var lastEmitNs = 0L
@@ -541,7 +702,23 @@ class WorkspaceRepository(
             val toolResult = executor.execute(
                 threadId = thread.id,
                 request = toolCall,
-                allowSpawningAndHelpers = true
+                allowSpawningAndHelpers = true,
+                requestApproval = { req ->
+                    if (!approvalCoordinator.requiresApproval(approvalPolicy, req.tool)) {
+                        return@execute true
+                    }
+                    val decision = awaitUserApprovalForTool(
+                        thread = thread,
+                        request = req,
+                        onStreamingUpdate = onStreamingUpdate,
+                        onApprovalRequested = onApprovalRequested,
+                        onApprovalResolved = onApprovalResolved
+                    )
+                    if (decision == ApprovalResolution.APPROVE_ALWAYS_BOT) {
+                        approvalPolicy = ToolApprovalPolicy.AUTO_APPROVE
+                    }
+                    decision != ApprovalResolution.DENY
+                }
             )
 
             // Persist audit log & transparent card inside the bot's ongoing thread
@@ -625,6 +802,285 @@ class WorkspaceRepository(
             storedContent.replace('\n', ' ').take(48),
             formatCurrentTime()
         )
+        return storedContent
+    }
+
+    private suspend fun awaitUserApprovalForTool(
+        thread: BotThread,
+        request: ToolCallRequest,
+        onStreamingUpdate: (String, String?) -> Unit,
+        onApprovalRequested: ((PendingToolApproval) -> Unit)?,
+        onApprovalResolved: ((String) -> Unit)?
+    ): ApprovalResolution {
+        val approvalId = "apr-${UUID.randomUUID().toString().take(8)}"
+        val (targetSummary, commandPreview) = AgentToolExecutor.describeApprovalDetails(request)
+        val payload = ApprovalCardPayload(
+            approvalId = approvalId,
+            botTitle = thread.title,
+            toolName = request.tool,
+            targetSummary = targetSummary,
+            commandPreview = commandPreview,
+            status = ApprovalCardStatus.PENDING
+        )
+        val msgId = dao.insertMessage(
+            ChatMessage(
+                threadId = thread.id,
+                senderType = MessageSenderType.APPROVAL_CARD,
+                senderName = "${thread.title} • Approval Needed",
+                accentHex = thread.accentHex,
+                content = payload.encode(),
+                actionLabel = approvalId,
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        val pending = PendingToolApproval(
+            id = approvalId,
+            threadId = thread.id,
+            botTitle = thread.title,
+            botAccentHex = thread.accentHex,
+            toolName = request.tool,
+            targetSummary = targetSummary,
+            commandOrPreview = commandPreview
+        )
+        onStreamingUpdate("", "Waiting for approval: $targetSummary…")
+        onApprovalRequested?.invoke(pending)
+
+        return try {
+            val resolution = approvalCoordinator.awaitApproval(pending)
+            val resolvedStatus = when (resolution) {
+                ApprovalResolution.APPROVE_ONCE -> ApprovalCardStatus.APPROVED
+                ApprovalResolution.APPROVE_ALWAYS_BOT -> ApprovalCardStatus.ALWAYS_APPROVED
+                ApprovalResolution.DENY -> ApprovalCardStatus.DENIED
+            }
+            dao.updateMessageContentAndAction(
+                messageId = msgId,
+                content = payload.copy(
+                    status = resolvedStatus,
+                    decidedAt = System.currentTimeMillis()
+                ).encode(),
+                actionLabel = approvalId
+            )
+            resolution
+        } catch (e: Exception) {
+            dao.updateMessageContentAndAction(
+                messageId = msgId,
+                content = payload.copy(
+                    status = ApprovalCardStatus.DENIED,
+                    decidedAt = System.currentTimeMillis()
+                ).encode(),
+                actionLabel = approvalId
+            )
+            throw e
+        } finally {
+            onApprovalResolved?.invoke(approvalId)
+        }
+    }
+
+    suspend fun runGroupChatTurn(
+        groupThread: BotThread,
+        userText: String,
+        attachedBitmap: Bitmap?,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?,
+        allEndpoints: List<EndpointConfig>,
+        onStreamingUpdate: (String, String?) -> Unit
+    ): String {
+        val trimmed = userText.trim()
+        val now = System.currentTimeMillis()
+        dao.insertMessage(
+            ChatMessage(
+                threadId = groupThread.id,
+                senderType = MessageSenderType.USER,
+                senderName = "You",
+                accentHex = 0xFF35353D,
+                content = trimmed,
+                isMonospace = looksLikeCodeOrCommand(trimmed),
+                hasImageAttachment = attachedBitmap != null,
+                createdAt = now
+            ).toEntity()
+        )
+        dao.updateThreadPreview(groupThread.id, trimmed.take(48), formatCurrentTime())
+
+        val prefs = prefsRepo.preferences.first()
+        fileWorkspace.syncCustomWorkspaceFolders(prefs.botWorkspaceFolders)
+        val allBots = threads.first().filter { !it.isGroup && it.id != groupThread.id }
+        val configuredMemberIds = prefs.groupMemberIdsByThread[groupThread.id] ?: groupThread.groupMemberIds
+        val memberBots = configuredMemberIds.mapNotNull { id -> allBots.find { it.id == id } }
+            .ifEmpty { allBots.take(3) }
+
+        val responders = memberBots.take(3)
+        if (responders.isEmpty()) {
+            return sendUserMessageAndStreamReply(
+                thread = groupThread,
+                userText = trimmed,
+                attachedBitmap = attachedBitmap,
+                modelTier = modelTier,
+                activeOpenAiEndpoint = activeOpenAiEndpoint,
+                onStreamingUpdate = onStreamingUpdate
+            )
+        }
+
+        val memberNames = responders.map { it.title }
+        val historySlice = dao.getMessagesSnapshot(groupThread.id).map { it.toDomain() }
+            .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
+            .takeLast(12)
+
+        onStreamingUpdate("", "Running ${responders.joinToString(" + ") { it.title }} concurrently…")
+
+        val replies = coroutineScope {
+            responders.mapIndexed { idx, bot ->
+                async {
+                    val botWithPrefs = bot.copy(
+                        assignedSection = prefs.botSectionAssignments[bot.id],
+                        assignedEndpointId = prefs.botEndpointAssignments[bot.id],
+                        agentKind = prefs.botAgentKinds[bot.id] ?: bot.agentKind,
+                        workspaceFolder = prefs.botWorkspaceFolders[bot.id].orEmpty()
+                    )
+                    val botEngine = resolveBotEngine(
+                        thread = botWithPrefs,
+                        endpoints = allEndpoints,
+                        sectionWorkflows = prefs.sectionWorkflows,
+                        customSections = prefs.customSections,
+                        globalActiveOpenAiId = activeOpenAiEndpoint?.id ?: prefs.activeOpenAiEndpointId,
+                        globalGeminiTier = modelTier
+                    )
+                    val botFiles = withContext(Dispatchers.IO) {
+                        fileWorkspace.buildCompactListing(bot.id)
+                    }
+                    val botMemories = dao.getMemoriesSnapshot(bot.id).map { it.toDomain() }
+                    val systemPrompt = AgentToolProtocol.buildAugmentedSystemInstruction(
+                        baseInstruction = "${bot.systemInstruction}\n\nYou are participating in group chat '${groupThread.title}' (${groupThread.systemInstruction}). Speak strictly from your own specialty concisely.",
+                        botTitle = bot.title,
+                        memories = botMemories,
+                        workspaceListing = botFiles,
+                        existingBots = emptyList(),
+                        allowSpawningAndHelpers = false,
+                        customSections = prefs.customSections,
+                        sectionWorkflow = prefs.sectionWorkflows[resolveBotSection(botWithPrefs, prefs.customSections)],
+                        agentKind = botWithPrefs.agentKind,
+                        workspaceFolder = botWithPrefs.effectiveWorkspaceSlug,
+                        approvalPolicy = prefs.botApprovalPolicies[bot.id] ?: bot.approvalPolicy,
+                        groupMemberNames = memberNames
+                    )
+                    val raw = invokeModelStream(
+                        systemInstruction = systemPrompt,
+                        history = historySlice,
+                        userPrompt = trimmed,
+                        attachedBitmap = if (idx == 0) attachedBitmap else null,
+                        modelTier = botEngine.geminiTier,
+                        activeOpenAiEndpoint = botEngine.openAiEndpoint,
+                        onPartialText = { partial ->
+                            if (idx == 0) {
+                                val parsed = MessageThinkingHelper.extractThinkingFromRaw(partial)
+                                onStreamingUpdate(
+                                    parsed.visibleContent,
+                                    "${bot.title} + ${responders.size - 1} peers collaborating…"
+                                )
+                            }
+                        }
+                    )
+                    val parsed = MessageThinkingHelper.extractThinkingFromRaw(AgentToolProtocol.stripToolCallTags(raw))
+                    Triple(botWithPrefs, parsed.visibleContent.ifBlank { raw }, parsed.thinkingText)
+                }
+            }.awaitAll()
+        }
+
+        replies.forEachIndexed { idx, (bot, replyText, thinkingText) ->
+            dao.insertMessage(
+                ChatMessage(
+                    threadId = groupThread.id,
+                    senderType = MessageSenderType.BOT,
+                    senderName = "${bot.title} · ${bot.agentKind.shortBadge}",
+                    accentHex = bot.accentHex,
+                    content = replyText,
+                    actionLabel = MessageThinkingHelper.encodeThinkingAction(thinkingText),
+                    createdAt = System.currentTimeMillis() + idx
+                ).toEntity()
+            )
+        }
+        val summaryPreview = "${responders.first().title}: ${replies.first().second.replace('\n', ' ').take(40)}"
+        dao.updateThreadPreview(groupThread.id, summaryPreview, formatCurrentTime())
+        return replies.joinToString("\n\n") { "${it.first.title}: ${it.second}" }
+    }
+
+    suspend fun askBotToReviewOrHelp(
+        sourceThread: BotThread,
+        reviewerBot: BotThread,
+        focusMessage: ChatMessage?,
+        requestNote: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): String {
+        val recentContext = if (focusMessage != null) {
+            focusMessage.content
+        } else {
+            dao.getMessagesSnapshot(sourceThread.id).map { it.toDomain() }
+                .filter { it.senderType == MessageSenderType.USER || it.senderType == MessageSenderType.BOT }
+                .takeLast(8)
+                .joinToString("\n\n") { "${it.senderName}: ${it.content}" }
+                .ifBlank { "Thread ${sourceThread.title} (${sourceThread.roleLabel}) has no prior messages yet." }
+        }
+        val sourceFiles = withContext(Dispatchers.IO) {
+            fileWorkspace.buildCompactListing(sourceThread.id)
+        }
+        val handoffTask = buildString {
+            appendLine("[Peer Review / Help Request from ${sourceThread.title}]")
+            if (requestNote.isNotBlank()) {
+                appendLine("Goal: ${requestNote.trim()}")
+            } else {
+                appendLine("Goal: Review this work for bugs, edge cases, architecture improvements, or concrete next steps.")
+            }
+            appendLine()
+            appendLine("Source workspace summary (${sourceThread.effectiveWorkspaceSlug}):")
+            appendLine(sourceFiles)
+            appendLine()
+            appendLine("Context to review/assist:")
+            appendLine("---")
+            appendLine(recentContext.take(6_000))
+            appendLine("---")
+        }.trim()
+
+        dao.insertMessage(
+            ChatMessage(
+                threadId = sourceThread.id,
+                senderType = MessageSenderType.TOOL_CARD,
+                senderName = "Review / Help → ${reviewerBot.title}",
+                accentHex = reviewerBot.accentHex,
+                content = requestNote.ifBlank { "Asked ${reviewerBot.title} to review ${sourceThread.title}'s work." },
+                actionLabel = "OPEN_BOT:${reviewerBot.id}",
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+
+        val (_, reply) = delegateToExistingBot(
+            parentThreadTitle = sourceThread.title,
+            parentThreadId = sourceThread.id,
+            targetBotQuery = reviewerBot.id,
+            task = handoffTask,
+            sharedFile = null,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint
+        )
+
+        val reviewerLatest = dao.getMessagesSnapshot(reviewerBot.id)
+            .lastOrNull { it.senderType == MessageSenderType.BOT.name }
+        dao.insertMessage(
+            ChatMessage(
+                threadId = sourceThread.id,
+                senderType = MessageSenderType.BOT,
+                senderName = "${reviewerBot.title} (Review)",
+                accentHex = reviewerBot.accentHex,
+                content = reply,
+                actionLabel = reviewerLatest?.actionLabel,
+                createdAt = System.currentTimeMillis()
+            ).toEntity()
+        )
+        dao.updateThreadPreview(
+            sourceThread.id,
+            "${reviewerBot.title} review: ${reply.replace('\n', ' ').take(34)}",
+            formatCurrentTime()
+        )
+        return reply
     }
 
     suspend fun updateBotMessage(

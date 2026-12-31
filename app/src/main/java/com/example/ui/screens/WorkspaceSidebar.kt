@@ -33,10 +33,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -124,7 +126,10 @@ fun WorkspaceSidebar(
     onUpsertSectionWorkflow: (SectionWorkflow) -> Unit = {},
     onRenameCustomSection: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
-    thinkingThreadId: String? = null
+    thinkingThreadId: String? = null,
+    runningThreadIds: Set<String> = emptySet(),
+    pendingApprovalThreadIds: Set<String> = emptySet(),
+    onOpenCreateGroupChat: () -> Unit = {}
 ) {
     val workspaceColors = LocalWorkspaceColors.current
     val haptics = rememberWorkspaceHaptics()
@@ -191,6 +196,27 @@ fun WorkspaceSidebar(
                             onOpenCreateBot(null)
                         },
                         modifier = Modifier.testTag("menu_new_bot_item")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.menu_new_group_chat),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = {
+                            showAddMenu = false
+                            onOpenCreateGroupChat()
+                        },
+                        modifier = Modifier.testTag("menu_new_group_chat_item")
                     )
                     DropdownMenuItem(
                         text = {
@@ -312,10 +338,12 @@ fun WorkspaceSidebar(
                             ) {
                                 rowBots.forEachIndexed { colIdx, bot ->
                                     val absoluteIdx = rowIdx * 2 + colIdx
+                                    val isBotBusy = bot.id == thinkingThreadId || bot.id in runningThreadIds
                                     FeaturedGridBotItem(
                                         thread = bot,
                                         isActive = bot.id == activeThreadId,
-                                        isThinking = bot.id == thinkingThreadId,
+                                        isThinking = isBotBusy,
+                                        needsApproval = bot.id in pendingApprovalThreadIds,
                                         showStarBadge = absoluteIdx == 0,
                                         onClick = { onSelectThread(bot.id) },
                                         onMoveBot = { moveTargetBot = bot },
@@ -339,6 +367,8 @@ fun WorkspaceSidebar(
                         isExpanded = section.key in expandedSections || searchQuery.isNotBlank(),
                         activeThreadId = activeThreadId,
                         thinkingThreadId = thinkingThreadId,
+                        runningThreadIds = runningThreadIds,
+                        pendingApprovalThreadIds = pendingApprovalThreadIds,
                         onToggleExpand = {
                             haptics.selectionTick()
                             onToggleSectionExpanded(section.key)
@@ -485,6 +515,7 @@ private fun FeaturedGridBotItem(
     thread: BotThread,
     isActive: Boolean,
     isThinking: Boolean,
+    needsApproval: Boolean,
     showStarBadge: Boolean,
     onClick: () -> Unit,
     onMoveBot: () -> Unit,
@@ -536,6 +567,35 @@ private fun FeaturedGridBotItem(
                         showQuickMenu = true
                     }
                 )
+                if (needsApproval) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(workspaceColors.warning)
+                            .border(2.dp, workspaceColors.sidebarSurface, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = "Approval needed",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                } else if (isThinking) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 1.dp, y = (-1).dp)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(workspaceColors.success)
+                            .border(2.dp, workspaceColors.sidebarSurface, CircleShape)
+                    )
+                }
                 if (showStarBadge) {
                     Box(
                         modifier = Modifier
@@ -581,6 +641,18 @@ private fun FeaturedGridBotItem(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = if (thread.isGroup) {
+                    "Group · ${thread.groupMemberIds.size}"
+                } else {
+                    thread.agentKind.shortBadge
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (isThinking) workspaceColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
         }
 
@@ -674,6 +746,8 @@ private fun SidebarSectionRow(
     isExpanded: Boolean,
     activeThreadId: String?,
     thinkingThreadId: String?,
+    runningThreadIds: Set<String>,
+    pendingApprovalThreadIds: Set<String>,
     onToggleExpand: () -> Unit,
     onSelectThread: (String) -> Unit,
     onOpenCreateBot: () -> Unit,
@@ -875,7 +949,8 @@ private fun SidebarSectionRow(
                         CompactSectionBotRow(
                             thread = thread,
                             isActive = thread.id == activeThreadId,
-                            isThinking = thread.id == thinkingThreadId,
+                            isThinking = thread.id == thinkingThreadId || thread.id in runningThreadIds,
+                            needsApproval = thread.id in pendingApprovalThreadIds,
                             onClick = { onSelectThread(thread.id) },
                             onMoveClick = { onMoveBot(thread) },
                             onAssignEndpoint = { onAssignEndpoint(thread) }
@@ -893,10 +968,12 @@ private fun CompactSectionBotRow(
     thread: BotThread,
     isActive: Boolean,
     isThinking: Boolean,
+    needsApproval: Boolean,
     onClick: () -> Unit,
     onMoveClick: () -> Unit,
     onAssignEndpoint: () -> Unit
 ) {
+    val workspaceColors = LocalWorkspaceColors.current
     val haptics = rememberWorkspaceHaptics()
     val shape = RoundedCornerShape(12.dp)
     var bounceCount by remember { mutableStateOf(0) }
@@ -960,25 +1037,53 @@ private fun CompactSectionBotRow(
                     )
                 }
             }
-            Text(
-                text = thread.title,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
-                ),
-                color = if (isActive) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = thread.timestampLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = thread.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                    ),
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (thread.isGroup) {
+                        "Group · ${thread.groupMemberIds.size} bots"
+                    } else {
+                        "${thread.agentKind.shortBadge} · bots/${thread.effectiveWorkspaceSlug}"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (needsApproval) {
+                Icon(
+                    imageVector = Icons.Outlined.Shield,
+                    contentDescription = "Approval needed",
+                    tint = workspaceColors.warning,
+                    modifier = Modifier.size(15.dp)
+                )
+            } else if (isThinking) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(workspaceColors.success)
+                )
+            } else {
+                Text(
+                    text = thread.timestampLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                )
+            }
             IconButton(
                 onClick = { showQuickMenu = true },
                 modifier = Modifier.testTag("move_bot_section_button_${thread.id}")

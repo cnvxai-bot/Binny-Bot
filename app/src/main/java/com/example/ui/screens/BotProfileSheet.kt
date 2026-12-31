@@ -78,8 +78,12 @@ import com.example.domain.model.BotAvatarStyle
 import com.example.domain.model.BotMemory
 import androidx.compose.material.icons.outlined.DeleteOutline
 import com.example.domain.model.BotThread
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.SELECTABLE_BOT_SHAPES
+import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.resolveBotSection
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import com.example.ui.components.AnimatedBotPreview
 import com.example.ui.components.BotAvatar
 import com.example.ui.components.WithSafeTextToolbar
@@ -89,6 +93,7 @@ import com.example.ui.components.dismissWithTextCleanup
 fun BotProfileSheet(
     thread: BotThread,
     memories: List<BotMemory>,
+    availableBots: List<BotThread> = emptyList(),
     customSections: Set<String> = emptySet(),
     computerStatusLabel: String,
     isComputerActive: Boolean,
@@ -100,7 +105,18 @@ fun BotProfileSheet(
     activeEngineLabel: String = "",
     inheritedEndpointLabel: String = "Global default",
     onAssignEndpoint: (String?) -> Unit = {},
-    onUpdateProfile: (String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
+    onUpdateProfile: (
+        String,
+        String,
+        BotAvatarShape,
+        Long,
+        String,
+        BotAvatarStyle,
+        CodingAgentKind,
+        String?,
+        ToolApprovalPolicy,
+        List<String>?
+    ) -> Unit,
     onOpenCrewOverview: () -> Unit,
     onOpenSettings: () -> Unit,
     onClearThread: () -> Unit,
@@ -438,6 +454,39 @@ fun BotProfileSheet(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
+                            ProfileRowItem(
+                                icon = Icons.Outlined.Code,
+                                label = "Agent Runtime",
+                                trailingValue = thread.agentKind.displayName,
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier.testTag("profile_row_agent_kind")
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                            ProfileRowItem(
+                                icon = Icons.Outlined.Folder,
+                                label = "Workspace Folder",
+                                trailingValue = "bots/${thread.effectiveWorkspaceSlug}",
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier.testTag("profile_row_workspace")
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                            ProfileRowItem(
+                                icon = Icons.Outlined.Description,
+                                label = "Tool Approvals",
+                                trailingValue = thread.approvalPolicy.displayLabel,
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier.testTag("profile_row_approval_policy")
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -477,8 +526,20 @@ fun BotProfileSheet(
     if (showEditDialog) {
         EditBotProfileDialog(
             thread = thread,
-            onSave = { title, role, shape, accent, instruction, style ->
-                onUpdateProfile(title, role, shape, accent, instruction, style)
+            availableBots = availableBots,
+            onSave = { title, role, shape, accent, instruction, style, agentKind, workspaceFolder, approvalPolicy, groupMembers ->
+                onUpdateProfile(
+                    title,
+                    role,
+                    shape,
+                    accent,
+                    instruction,
+                    style,
+                    agentKind,
+                    workspaceFolder,
+                    approvalPolicy,
+                    groupMembers
+                )
                 showEditDialog = false
             },
             onDismiss = { showEditDialog = false }
@@ -558,7 +619,19 @@ private fun ProfileRowItem(
 @Composable
 private fun EditBotProfileDialog(
     thread: BotThread,
-    onSave: (String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
+    availableBots: List<BotThread>,
+    onSave: (
+        String,
+        String,
+        BotAvatarShape,
+        Long,
+        String,
+        BotAvatarStyle,
+        CodingAgentKind,
+        String?,
+        ToolApprovalPolicy,
+        List<String>?
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     var title by remember(thread.id) { mutableStateOf(thread.title) }
@@ -567,6 +640,10 @@ private fun EditBotProfileDialog(
     var shape by remember(thread.id) { mutableStateOf(thread.avatarShape) }
     var accent by remember(thread.id) { mutableLongStateOf(thread.accentHex) }
     var avatarStyle by remember(thread.id) { mutableStateOf(thread.avatarStyle) }
+    var agentKind by remember(thread.id) { mutableStateOf(thread.agentKind) }
+    var workspaceFolder by remember(thread.id) { mutableStateOf(thread.workspaceFolder.orEmpty()) }
+    var approvalPolicy by remember(thread.id) { mutableStateOf(thread.approvalPolicy) }
+    var groupMembers by remember(thread.id) { mutableStateOf(thread.groupMemberIds) }
 
     Dialog(onDismissRequest = onDismiss) {
         WithSafeTextToolbar {
@@ -675,6 +752,85 @@ private fun EditBotProfileDialog(
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = workspaceFolder,
+                    onValueChange = { workspaceFolder = it },
+                    label = { Text("Workspace Folder (under bots/)") },
+                    placeholder = { Text(thread.effectiveWorkspaceSlug) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "Coding Agent Runtime",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CodingAgentKind.entries.forEach { kind ->
+                        FilterChip(
+                            selected = agentKind == kind,
+                            onClick = { agentKind = kind },
+                            label = { Text(kind.displayName, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Tool Approval Mode",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ToolApprovalPolicy.entries.forEach { policy ->
+                        FilterChip(
+                            selected = approvalPolicy == policy,
+                            onClick = { approvalPolicy = policy },
+                            label = { Text(policy.displayLabel, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                if (thread.isGroup) {
+                    val candidates = availableBots.filter { !it.isGroup && it.id != thread.id }
+                    Text(
+                        text = "Group Members (${groupMembers.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    candidates.forEach { bot ->
+                        val checked = bot.id in groupMembers
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    groupMembers = if (checked) groupMembers - bot.id else groupMembers + bot.id
+                                },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    groupMembers = if (isChecked) groupMembers + bot.id else groupMembers - bot.id
+                                }
+                            )
+                            Text(
+                                text = "${bot.title} · ${bot.agentKind.shortBadge}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -690,10 +846,21 @@ private fun EditBotProfileDialog(
                     Button(
                         onClick = {
                             dismissWithTextCleanup(dialogFocus, dialogKeyboard, dialogToolbar) {
-                                onSave(title, role, shape, accent, instruction, avatarStyle)
+                                onSave(
+                                    title,
+                                    role,
+                                    shape,
+                                    accent,
+                                    instruction,
+                                    avatarStyle,
+                                    agentKind,
+                                    workspaceFolder.trim().ifBlank { null },
+                                    approvalPolicy,
+                                    if (thread.isGroup) groupMembers else null
+                                )
                             }
                         },
-                        enabled = title.isNotBlank()
+                        enabled = title.isNotBlank() && (!thread.isGroup || groupMembers.size >= 2)
                     ) {
                         Text("Save")
                     }

@@ -46,9 +46,22 @@ class AgentToolExecutor(
     suspend fun execute(
         threadId: String,
         request: ToolCallRequest,
-        allowSpawningAndHelpers: Boolean = true
+        allowSpawningAndHelpers: Boolean = true,
+        requestApproval: (suspend (ToolCallRequest) -> Boolean)? = null
     ): ToolExecutionResult = withContext(Dispatchers.IO) {
         val startNs = System.nanoTime()
+        if (requestApproval != null) {
+            val approved = requestApproval(request)
+            if (!approved) {
+                return@withContext ToolExecutionResult(
+                    tool = request.tool,
+                    summary = "Denied ${request.tool}",
+                    output = "Permission denied by user for tool '${request.tool}'. Do not run this action without explicit approval; tell the user what permission you needed.",
+                    isSuccess = false,
+                    durationMs = elapsedMs(startNs)
+                )
+            }
+        }
         try {
             when (request.tool) {
                 "run_command" -> {
@@ -282,7 +295,7 @@ class AgentToolExecutor(
                     if (name.isEmpty()) throw IllegalArgumentException("spawn_bot requires name.")
                     val role = request.args["role"].orEmpty().trim().ifBlank { "Spawned Specialist" }
                     val instruction = request.args["instruction"].orEmpty().trim()
-                        .ifBlank { "You are $name, a specialist bot spawned in BinnyLab." }
+                        .ifBlank { "You are $name, a specialist bot spawned in OpenCode Bot." }
                     val initialMessage = request.args["initialMessage"]?.trim()?.takeIf { it.isNotEmpty() }
                     val section = request.args["section"]?.trim()?.takeIf { it.isNotEmpty() }
                     val shape = SELECTABLE_BOT_SHAPES.find {
@@ -347,4 +360,34 @@ class AgentToolExecutor(
         if (raw.equals("shared", ignoreCase = true)) FileScope.SHARED else FileScope.BOT
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
+
+    companion object {
+        fun describeApprovalDetails(request: ToolCallRequest): Pair<String, String> = when (request.tool) {
+            "run_command" -> {
+                val cmd = request.args["command"].orEmpty()
+                "Execute sandbox command" to "$ $cmd".take(360)
+            }
+            "run_script" -> {
+                val lang = request.args["language"].orEmpty().ifBlank { "script" }
+                val path = request.args["path"].orEmpty().ifBlank { "(inline $lang)" }
+                val preview = request.args["code"].orEmpty().lineSequence().take(6).joinToString("\n")
+                "Run $lang script ($path)" to preview.ifBlank { path }.take(360)
+            }
+            "write_file" -> {
+                val path = request.args["path"].orEmpty()
+                val scope = request.args["scope"].orEmpty().ifBlank { "bot" }
+                val content = request.args["content"].orEmpty()
+                "Write ${content.length} chars to $scope/$path" to content.take(320)
+            }
+            "delete_file" -> {
+                val path = request.args["path"].orEmpty()
+                val scope = request.args["scope"].orEmpty().ifBlank { "bot" }
+                "Delete $scope/$path" to "Target: $scope/$path"
+            }
+            else -> {
+                val argsPreview = request.args.entries.joinToString(", ") { "${it.key}=${it.value.take(40)}" }
+                "Run ${request.tool}" to argsPreview.take(320)
+            }
+        }
+    }
 }

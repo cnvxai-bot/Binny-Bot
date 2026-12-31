@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,12 +30,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.domain.model.ApprovalResolution
 import com.example.domain.model.BotAvatarShape
 import com.example.domain.model.BotAvatarStyle
+import com.example.domain.model.ChatMessage
+import com.example.domain.model.CodingAgentKind
 import com.example.domain.model.FileScope
+import com.example.domain.model.ToolApprovalPolicy
 import com.example.ui.viewmodel.WorkspaceUiState
 import kotlinx.coroutines.launch
 
@@ -50,7 +59,19 @@ fun WorkspaceScreen(
     onSendMessage: (String) -> Unit,
     onRunTriage: (String?) -> Unit,
     onDismissError: () -> Unit,
-    onCreateBot: (String, String, BotAvatarShape, Long, String, BotAvatarStyle, String?) -> Unit,
+    onCreateBot: (
+        String,
+        String,
+        BotAvatarShape,
+        Long,
+        String,
+        BotAvatarStyle,
+        String?,
+        String?,
+        CodingAgentKind,
+        String?,
+        ToolApprovalPolicy
+    ) -> Unit,
     onRunTerminalCommand: (String) -> Unit,
     onClearTerminalHistory: () -> Unit,
     onSelectFileScope: (FileScope) -> Unit,
@@ -63,7 +84,19 @@ fun WorkspaceScreen(
     onAddBotMemory: (String, String, String) -> Unit,
     onDeleteBotMemory: (Long) -> Unit,
     onClearBotToolLogs: () -> Unit,
-    onUpdateBotProfile: (String, String, String, BotAvatarShape, Long, String, BotAvatarStyle) -> Unit,
+    onUpdateBotProfile: (
+        String,
+        String,
+        String,
+        BotAvatarShape,
+        Long,
+        String,
+        BotAvatarStyle,
+        CodingAgentKind?,
+        String?,
+        ToolApprovalPolicy?,
+        List<String>?
+    ) -> Unit,
     onSetBotNotificationsEnabled: (String, Boolean) -> Unit,
     onClearActiveThread: () -> Unit,
     onToggleSectionExpanded: (String) -> Unit,
@@ -74,22 +107,36 @@ fun WorkspaceScreen(
     onUpsertSectionWorkflow: (com.example.domain.model.SectionWorkflow) -> Unit = {},
     onRenameCustomSection: (String, String) -> Unit = { _, _ -> },
     onEditBotMessage: (Long, String) -> Unit = { _, _ -> },
-    onEnhanceBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onPlanBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onRegenerateBotMessage: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onSaveWorkflowAsSkill: (com.example.domain.model.ChatMessage, String, String) -> Unit = { _, _, _ -> },
-    onExplainBotReasoning: (com.example.domain.model.ChatMessage) -> Unit = {},
-    onForwardBotMessage: (com.example.domain.model.ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onEnhanceBotMessage: (ChatMessage) -> Unit = {},
+    onPlanBotMessage: (ChatMessage) -> Unit = {},
+    onRegenerateBotMessage: (ChatMessage) -> Unit = {},
+    onSaveWorkflowAsSkill: (ChatMessage, String, String) -> Unit = { _, _, _ -> },
+    onExplainBotReasoning: (ChatMessage) -> Unit = {},
+    onForwardBotMessage: (ChatMessage, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onStopGenerating: () -> Unit = {},
     onSaveCustomTemplate: (com.example.domain.model.CustomSlashTemplate) -> Unit = {},
     onDeleteCustomTemplate: (String) -> Unit = {},
     onExportReport: (com.example.domain.model.ReportFormat) -> Unit = {},
     onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit = { _, _, _, _ -> },
     onClearScriptHistory: () -> Unit = {},
-    onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> }
+    onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> },
+    onCreateGroupChat: (String, String, List<String>, Long, String, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onResolveToolApproval: (String, String, ApprovalResolution) -> Unit = { _, _, _ -> },
+    onAskBotToReviewOrHelp: (String, ChatMessage?, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onStopGeneratingForThread: (String) -> Unit = {},
+    onConnectRemoteComputer: (String, String, Boolean, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onDisconnectRemoteComputer: () -> Unit = {},
+    onRefreshRemoteScreen: () -> Unit = {},
+    onSendRemotePointer: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onSendRemoteKeyOrText: (String?, String?) -> Unit = { _, _ -> },
+    onRunRemoteShell: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     var showNotifications by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var showRunningBotsDialog by remember { mutableStateOf(false) }
+    var reviewTargetState by remember { mutableStateOf<Pair<Boolean, ChatMessage?>>(false to null) }
     var pendingCreateSection by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showBotProfileSheet by remember { mutableStateOf(false) }
@@ -99,6 +146,28 @@ fun WorkspaceScreen(
     var desktopScriptSource by remember { mutableStateOf("") }
     var desktopScriptLanguage by remember { mutableStateOf("python") }
     var desktopScriptTrigger by remember { mutableStateOf(0) }
+    var askedNotificationOnce by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    val ensureNotificationPermissionIfNeeded: () -> Unit = {
+        if (!askedNotificationOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                askedNotificationOnce = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val pendingApprovalThreadIds = remember(uiState.pendingApprovals) {
+        uiState.pendingApprovals.map { it.threadId }.toSet()
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -163,7 +232,10 @@ fun WorkspaceScreen(
                             onUpsertSectionWorkflow = onUpsertSectionWorkflow,
                             onRenameCustomSection = onRenameCustomSection,
                             modifier = Modifier.width(320.dp),
-                            thinkingThreadId = thinkingThreadId
+                            thinkingThreadId = thinkingThreadId,
+                            runningThreadIds = uiState.runningThreadIds,
+                            pendingApprovalThreadIds = pendingApprovalThreadIds,
+                            onOpenCreateGroupChat = { showCreateGroupDialog = true }
                         )
                         VerticalDivider(
                             thickness = 1.dp,
@@ -199,7 +271,10 @@ fun WorkspaceScreen(
                         onClearAttachment = onClearAttachment,
                         onRunTriage = { onRunTriage(null) },
                         onClearThread = onClearActiveThread,
-                        onSendMessage = onSendMessage,
+                        onSendMessage = { text ->
+                            ensureNotificationPermissionIfNeeded()
+                            onSendMessage(text)
+                        },
                         onDismissError = onDismissError,
                         autoScrollStreaming = uiState.autoScrollStreaming,
                         messageTransformState = uiState.messageTransformState,
@@ -226,7 +301,14 @@ fun WorkspaceScreen(
                         onSaveCustomTemplate = onSaveCustomTemplate,
                         onDeleteCustomTemplate = onDeleteCustomTemplate,
                         onDeleteBotSkill = onDeleteBotMemory,
-                        onExportReport = onExportReport
+                        onExportReport = onExportReport,
+                        runningThreadIds = uiState.runningThreadIds,
+                        pendingApprovals = uiState.pendingApprovals,
+                        onResolveToolApproval = onResolveToolApproval,
+                        onOpenRunningBots = { showRunningBotsDialog = true },
+                        onAskReviewHelp = { replyMsg ->
+                            reviewTargetState = true to replyMsg
+                        }
                     )
                 }
             }
@@ -299,7 +381,13 @@ fun WorkspaceScreen(
                             onAssignEndpointToBot = onAssignEndpointToBot,
                             onUpsertSectionWorkflow = onUpsertSectionWorkflow,
                             onRenameCustomSection = onRenameCustomSection,
-                            thinkingThreadId = drawerThinkingThreadId
+                            thinkingThreadId = drawerThinkingThreadId,
+                            runningThreadIds = uiState.runningThreadIds,
+                            pendingApprovalThreadIds = pendingApprovalThreadIds,
+                            onOpenCreateGroupChat = {
+                                scope.launch { drawerState.close() }
+                                showCreateGroupDialog = true
+                            }
                         )
                     }
                 }
@@ -330,7 +418,10 @@ fun WorkspaceScreen(
                     onClearAttachment = onClearAttachment,
                     onRunTriage = { onRunTriage(null) },
                     onClearThread = onClearActiveThread,
-                    onSendMessage = onSendMessage,
+                    onSendMessage = { text ->
+                        ensureNotificationPermissionIfNeeded()
+                        onSendMessage(text)
+                    },
                     onDismissError = onDismissError,
                     autoScrollStreaming = uiState.autoScrollStreaming,
                     messageTransformState = uiState.messageTransformState,
@@ -357,7 +448,14 @@ fun WorkspaceScreen(
                     onSaveCustomTemplate = onSaveCustomTemplate,
                     onDeleteCustomTemplate = onDeleteCustomTemplate,
                     onDeleteBotSkill = onDeleteBotMemory,
-                    onExportReport = onExportReport
+                    onExportReport = onExportReport,
+                    runningThreadIds = uiState.runningThreadIds,
+                    pendingApprovals = uiState.pendingApprovals,
+                    onResolveToolApproval = onResolveToolApproval,
+                    onOpenRunningBots = { showRunningBotsDialog = true },
+                    onAskReviewHelp = { replyMsg ->
+                        reviewTargetState = true to replyMsg
+                    }
                 )
             }
         }
@@ -389,7 +487,21 @@ fun WorkspaceScreen(
         CreateSpecialistBotDialog(
             customSections = uiState.customSections,
             initialSection = pendingCreateSection,
-            onConfirm = onCreateBot,
+            onConfirm = { title, role, shape, accent, instruction, style, section, agentKind, workspaceFolder, approvalPolicy ->
+                onCreateBot(
+                    title,
+                    role,
+                    shape,
+                    accent,
+                    instruction,
+                    style,
+                    section,
+                    null,
+                    agentKind,
+                    workspaceFolder,
+                    approvalPolicy
+                )
+            },
             onDismiss = {
                 showCreateBotDialog = false
                 pendingCreateSection = null
@@ -397,9 +509,46 @@ fun WorkspaceScreen(
         )
     }
 
+    if (showCreateGroupDialog) {
+        CreateGroupChatDialog(
+            availableBots = uiState.threads,
+            onConfirm = { title, subtitle, memberIds, accentHex, instructions, workspaceFolder ->
+                onCreateGroupChat(title, subtitle, memberIds, accentHex, instructions, workspaceFolder)
+                showCreateGroupDialog = false
+            },
+            onDismiss = { showCreateGroupDialog = false }
+        )
+    }
+
+    if (showRunningBotsDialog) {
+        RunningBotsDialog(
+            threads = uiState.threads,
+            runningThreadIds = uiState.runningThreadIds,
+            threadAiStates = uiState.threadStreamStates,
+            onSelectThread = onSelectThread,
+            onStopThread = onStopGeneratingForThread,
+            onDismiss = { showRunningBotsDialog = false }
+        )
+    }
+
     val activeThread = uiState.activeThread
-    val isBotActive = (uiState.aiState is com.example.ui.viewmodel.AiStreamState.Streaming &&
-        uiState.aiState.threadId == activeThread?.id) ||
+    if (reviewTargetState.first && activeThread != null) {
+        val helperCandidates = uiState.threads.filter { it.id != activeThread.id && !it.isGroup }
+        AskBotReviewHelpDialog(
+            activeThreadTitle = activeThread.title,
+            availableBots = helperCandidates,
+            excerpt = reviewTargetState.second?.content,
+            onConfirm = { helperBotId, modeLabel, customNote, _ ->
+                ensureNotificationPermissionIfNeeded()
+                val note = if (customNote.isBlank()) modeLabel else "$modeLabel: $customNote"
+                onAskBotToReviewOrHelp(helperBotId, reviewTargetState.second, note, false)
+                reviewTargetState = false to null
+            },
+            onDismiss = { reviewTargetState = false to null }
+        )
+    }
+
+    val isBotActive = (activeThread?.id in uiState.runningThreadIds) ||
         uiState.computerState.isRunningCommand ||
         uiState.computerState.isBrowsing
 
@@ -407,6 +556,7 @@ fun WorkspaceScreen(
         BotProfileSheet(
             thread = activeThread,
             memories = uiState.activeMemories,
+            availableBots = uiState.threads,
             customSections = uiState.customSections,
             computerStatusLabel = if (isBotActive) {
                 stringResource(R.string.computer_status_active)
@@ -421,6 +571,7 @@ fun WorkspaceScreen(
                 showDesktopScreen = true
             },
             onToggleNotifications = { enabled ->
+                if (enabled) ensureNotificationPermissionIfNeeded()
                 onSetBotNotificationsEnabled(activeThread.id, enabled)
             },
             onMoveToSection = { targetSection ->
@@ -436,8 +587,20 @@ fun WorkspaceScreen(
             onAssignEndpoint = { epId ->
                 onAssignEndpointToBot(activeThread.id, epId)
             },
-            onUpdateProfile = { title, role, shape, accent, instruction, style ->
-                onUpdateBotProfile(activeThread.id, title, role, shape, accent, instruction, style)
+            onUpdateProfile = { title, role, shape, accent, instruction, style, agentKind, workspaceFolder, approvalPolicy, groupMembers ->
+                onUpdateBotProfile(
+                    activeThread.id,
+                    title,
+                    role,
+                    shape,
+                    accent,
+                    instruction,
+                    style,
+                    agentKind,
+                    workspaceFolder,
+                    approvalPolicy,
+                    groupMembers
+                )
             },
             onOpenCrewOverview = onOpenCrewOverview,
             onOpenSettings = onOpenSettings,
@@ -478,7 +641,14 @@ fun WorkspaceScreen(
             onLoadScriptFile = onLoadScriptFile,
             initialScriptSource = desktopScriptSource,
             initialScriptLanguage = desktopScriptLanguage,
-            initialScriptTrigger = desktopScriptTrigger
+            initialScriptTrigger = desktopScriptTrigger,
+            remoteDesktopState = uiState.remoteDesktopState,
+            onConnectRemoteComputer = onConnectRemoteComputer,
+            onDisconnectRemoteComputer = onDisconnectRemoteComputer,
+            onRefreshRemoteScreen = onRefreshRemoteScreen,
+            onSendRemotePointer = onSendRemotePointer,
+            onSendRemoteKeyOrText = onSendRemoteKeyOrText,
+            onRunRemoteShell = onRunRemoteShell
         )
     }
 }

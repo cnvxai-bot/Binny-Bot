@@ -31,7 +31,7 @@ class SafeWebBrowserService(
             validatePublicHttpUrl(currentUrl)
             val request = Request.Builder()
                 .url(currentUrl)
-                .header("User-Agent", "BinnyLab-AgentBrowser/1.0")
+                .header("User-Agent", "OpenCodeBot-AgentBrowser/1.0")
                 .header("Accept", "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
                 .get()
                 .build()

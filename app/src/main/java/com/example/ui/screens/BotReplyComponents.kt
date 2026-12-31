@@ -117,7 +117,8 @@ internal fun BotReplyBubble(
     onForwardMessage: (ChatMessage, String, String, Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onRunCodeInConsole: ((String, String) -> Unit)? = null,
-    onInspectCode: ((String?, String) -> Unit)? = null
+    onInspectCode: ((String?, String) -> Unit)? = null,
+    onAskReviewHelp: ((ChatMessage) -> Unit)? = null
 ) {
     val haptics = rememberWorkspaceHaptics()
     val reducedMotion = LocalReducedMotion.current
@@ -458,6 +459,15 @@ internal fun BotReplyBubble(
                     showForwardDialog = true
                 },
                 canForward = availableBots.isNotEmpty(),
+                onAskReviewHelp = if (onAskReviewHelp != null && availableBots.isNotEmpty()) {
+                    {
+                        showMenu = false
+                        haptics.tap()
+                        onAskReviewHelp(message)
+                    }
+                } else {
+                    null
+                },
                 onCopy = {
                     showMenu = false
                     haptics.selectionTick()
@@ -518,6 +528,7 @@ private fun BotReplyContextMenu(
     onSaveAsSkill: () -> Unit,
     onForward: () -> Unit,
     canForward: Boolean,
+    onAskReviewHelp: (() -> Unit)?,
     onCopy: () -> Unit
 ) {
     DropdownMenu(
@@ -623,6 +634,20 @@ private fun BotReplyContextMenu(
             onClick = onForward,
             modifier = Modifier.testTag("bot_reply_action_forward_$messageId")
         )
+        if (onAskReviewHelp != null) {
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Psychology,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                text = { Text(stringResource(R.string.menu_ask_review_help)) },
+                onClick = onAskReviewHelp,
+                modifier = Modifier.testTag("bot_reply_action_review_help_$messageId")
+            )
+        }
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
         DropdownMenuItem(
             leadingIcon = {

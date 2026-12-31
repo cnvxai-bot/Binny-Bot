@@ -95,6 +95,7 @@ import com.example.ui.components.WithSafeTextToolbar
 import com.example.ui.components.dismissWithTextCleanup
 import com.example.ui.theme.LocalWorkspaceColors
 import com.example.ui.viewmodel.ComputerUiState
+import com.example.ui.viewmodel.RemoteDesktopUiState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -136,12 +137,20 @@ fun BotDesktopScreen(
     onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> },
     initialScriptSource: String = "",
     initialScriptLanguage: String = "python",
-    initialScriptTrigger: Int = 0
+    initialScriptTrigger: Int = 0,
+    remoteDesktopState: RemoteDesktopUiState = RemoteDesktopUiState(),
+    onConnectRemoteComputer: (String, String, Boolean, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onDisconnectRemoteComputer: () -> Unit = {},
+    onRefreshRemoteScreen: () -> Unit = {},
+    onSendRemotePointer: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onSendRemoteKeyOrText: (String?, String?) -> Unit = { _, _ -> },
+    onRunRemoteShell: (String) -> Unit = {}
 ) {
     var phase by remember(thread.id, playConnectionIntro) {
         mutableStateOf(if (playConnectionIntro) ConnectionPhase.INTRO else ConnectionPhase.DESKTOP)
     }
     var activeApp by remember(initialApp) { mutableStateOf<DesktopApp?>(initialApp) }
+    var isRemoteMode by remember { mutableStateOf(remoteDesktopState.isConnected) }
     var isMaximized by remember { mutableStateOf(false) }
     var hasControl by remember { mutableStateOf(!playConnectionIntro) }
     var showHelpDialog by remember { mutableStateOf(false) }
@@ -258,6 +267,42 @@ fun BotDesktopScreen(
                 )
 
                 Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { isRemoteMode = false },
+                            modifier = Modifier.testTag("desktop_mode_local_button")
+                        ) {
+                            Text(
+                                text = "Local",
+                                color = if (!isRemoteMode) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
+                                fontWeight = if (!isRemoteMode) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                isRemoteMode = true
+                                phase = ConnectionPhase.DESKTOP
+                            },
+                            modifier = Modifier.testTag("desktop_mode_remote_button")
+                        ) {
+                            Text(
+                                text = if (remoteDesktopState.isConnected) "Remote ●" else "Remote PC",
+                                color = if (isRemoteMode || remoteDesktopState.isConnected) {
+                                    LocalWorkspaceColors.current.success
+                                } else {
+                                    Color.White.copy(alpha = 0.72f)
+                                },
+                                fontWeight = if (isRemoteMode) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Surface(
                     onClick = { showHelpDialog = true },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -274,13 +319,25 @@ fun BotDesktopScreen(
                 }
             }
 
-            // Center Stage: Intro -> Connecting -> Live Desktop Wallpaper
+            // Center Stage: Intro -> Connecting -> Live Desktop Wallpaper / Remote Computer
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 68.dp, bottom = 78.dp),
+                    .padding(top = 68.dp, bottom = if (isRemoteMode) 12.dp else 78.dp),
                 contentAlignment = Alignment.Center
             ) {
+                if (isRemoteMode) {
+                    RemoteComputerPanel(
+                        remoteState = remoteDesktopState,
+                        onConnect = onConnectRemoteComputer,
+                        onDisconnect = onDisconnectRemoteComputer,
+                        onRefreshScreen = onRefreshRemoteScreen,
+                        onSendPointer = onSendRemotePointer,
+                        onSendKeyOrText = onSendRemoteKeyOrText,
+                        onRunRemoteShell = onRunRemoteShell,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
                 AnimatedContent(
                     targetState = phase,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -390,10 +447,11 @@ fun BotDesktopScreen(
                         }
                     }
                 }
+                }
             }
 
             // Bottom Control Bar matching video 00:04 - 00:14
-            if (phase != ConnectionPhase.INTRO) {
+            if (!isRemoteMode && phase != ConnectionPhase.INTRO) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -626,7 +684,7 @@ private fun LiveDesktopFrame(
                 val title = when (activeApp) {
                     DesktopApp.TERMINAL -> "Terminal — $botSlug@sandbox"
                     DesktopApp.SCRIPT_CONSOLE -> "Script Console — Python & Bash"
-                    DesktopApp.BROWSER -> computerState.browserResult?.title ?: "New Tab — BinnyLab Browser"
+                    DesktopApp.BROWSER -> computerState.browserResult?.title ?: "New Tab — OpenCode Browser"
                     DesktopApp.FILES -> "Library — ${computerState.fileScope.label}"
                     DesktopApp.MEMORY -> "Memory & History"
                 }

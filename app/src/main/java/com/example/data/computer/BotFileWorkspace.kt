@@ -15,11 +15,48 @@ class BotFileWorkspace(
 ) {
     private val botsDir: File = File(workspaceRootDir, "bots")
     private val sharedDir: File = File(workspaceRootDir, "shared")
+    private val customFoldersByThread = ConcurrentHashMap<String, String>()
     private val rootCanonicalCache = ConcurrentHashMap<Pair<String, FileScope>, File>()
     private val listingCache = ConcurrentHashMap<Pair<String, FileScope>, List<WorkspaceFileEntry>>()
 
+    fun syncCustomWorkspaceFolders(mapping: Map<String, String>) {
+        val cleaned = mapping.mapValues { (_, folder) -> sanitizeId(folder) }
+        var changed = false
+        for ((threadId, slug) in cleaned) {
+            if (customFoldersByThread[threadId] != slug) {
+                customFoldersByThread[threadId] = slug
+                rootCanonicalCache.remove(threadId to FileScope.BOT)
+                listingCache.clear()
+                changed = true
+            }
+        }
+        val staleKeys = customFoldersByThread.keys.filter { it !in cleaned }
+        for (stale in staleKeys) {
+            customFoldersByThread.remove(stale)
+            changed = true
+        }
+        if (changed) {
+            rootCanonicalCache.clear()
+            listingCache.clear()
+        }
+    }
+
+    fun setCustomWorkspaceFolder(threadId: String, folderName: String?) {
+        val sanitized = folderName?.trim()?.takeIf { it.isNotEmpty() }?.let(::sanitizeId)
+        if (sanitized == null) {
+            customFoldersByThread.remove(threadId)
+        } else {
+            customFoldersByThread[threadId] = sanitized
+        }
+        rootCanonicalCache.clear()
+        listingCache.clear()
+    }
+
+    fun workspaceFolderSlug(threadId: String): String =
+        customFoldersByThread[threadId] ?: sanitizeId(threadId)
+
     private fun cacheKey(threadId: String, scope: FileScope): Pair<String, FileScope> =
-        (if (scope == FileScope.SHARED) "__shared__" else sanitizeId(threadId)) to scope
+        (if (scope == FileScope.SHARED) "__shared__" else workspaceFolderSlug(threadId)) to scope
 
     fun invalidateListingCache(threadId: String? = null, scope: FileScope? = null) {
         if (threadId == null || scope == null) {

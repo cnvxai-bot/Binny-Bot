@@ -39,7 +39,7 @@ object ThreadReportExporter {
         exportedAtMillis: Long = System.currentTimeMillis()
     ): String = buildString {
         val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(exportedAtMillis))
-        appendLine("# BinnyLab Session Report — ${thread.title}")
+        appendLine("# OpenCode Bot Session Report — ${thread.title}")
         appendLine()
         appendLine("- **Role:** ${thread.roleLabel}")
         appendLine("- **Engine:** $engineLabel")
@@ -88,7 +88,7 @@ object ThreadReportExporter {
         exportedAtMillis: Long = System.currentTimeMillis()
     ): String {
         val root = JSONObject().apply {
-            put("app", "BinnyLab")
+            put("app", "OpenCode Bot")
             put("exportedAtMillis", exportedAtMillis)
             put("bot", JSONObject().apply {
                 put("id", thread.id)

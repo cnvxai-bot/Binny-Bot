@@ -46,6 +46,8 @@ object WorkspaceRoutes {
 
 @Composable
 fun BinnyLabApp(
+    initialThreadId: String? = null,
+    onConsumedInitialThread: () -> Unit = {},
     viewModel: WorkspaceViewModel = viewModel()
 ) {
     val navController = rememberNavController()
@@ -53,6 +55,14 @@ fun BinnyLabApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var showCrewCreateDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialThreadId) {
+        if (!initialThreadId.isNullOrBlank()) {
+            viewModel.selectThread(initialThreadId)
+            navController.popBackStack(WorkspaceRoutes.ROUTE_WORKSPACE, inclusive = false)
+            onConsumedInitialThread()
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { message ->
@@ -158,7 +168,17 @@ fun BinnyLabApp(
                         onExportReport = viewModel::exportActiveThreadReport,
                         onRunScript = viewModel::runScriptInConsole,
                         onClearScriptHistory = viewModel::clearScriptHistory,
-                        onLoadScriptFile = viewModel::readWorkspaceScript
+                        onLoadScriptFile = viewModel::readWorkspaceScript,
+                        onCreateGroupChat = viewModel::createGroupChat,
+                        onResolveToolApproval = viewModel::resolveToolApproval,
+                        onAskBotToReviewOrHelp = viewModel::askBotToReviewOrHelp,
+                        onStopGeneratingForThread = { id -> viewModel.stopGenerating(id) },
+                        onConnectRemoteComputer = viewModel::connectRemoteComputer,
+                        onDisconnectRemoteComputer = viewModel::disconnectRemoteComputer,
+                        onRefreshRemoteScreen = viewModel::refreshRemoteScreenNow,
+                        onSendRemotePointer = viewModel::sendRemotePointerEvent,
+                        onSendRemoteKeyOrText = viewModel::sendRemoteKeyOrText,
+                        onRunRemoteShell = viewModel::runRemoteShellCommand
                     )
                 }
 
@@ -167,6 +187,7 @@ fun BinnyLabApp(
                         threads = uiState.threads,
                         activeThreadId = uiState.activeThread?.id,
                         activeEngineLabel = uiState.activeEngineLabel,
+                        runningThreadIds = uiState.runningThreadIds,
                         customSections = uiState.customSections,
                         endpoints = uiState.endpoints,
                         sectionWorkflows = uiState.sectionWorkflows,
@@ -181,6 +202,14 @@ fun BinnyLabApp(
                         onMoveBotToSection = viewModel::moveBotToSection,
                         onDelegateTask = { targetThreadId, task ->
                             viewModel.delegateTaskToBot(targetThreadId, task, openAfter = true)
+                            navController.popBackStack()
+                        },
+                        onAskBotToReviewOrHelp = { targetBotId, focusNote ->
+                            viewModel.askBotToReviewOrHelp(
+                                reviewerBotId = targetBotId,
+                                requestNote = focusNote,
+                                openReviewerAfter = false
+                            )
                             navController.popBackStack()
                         },
                         onOpenCreateBot = { showCrewCreateDialog = true },
@@ -260,8 +289,19 @@ fun BinnyLabApp(
     if (showCrewCreateDialog) {
         CreateSpecialistBotDialog(
             customSections = uiState.customSections,
-            onConfirm = { title, role, shape, accent, instruction, style, section ->
-                viewModel.createSpecialistBot(title, role, shape, accent, instruction, style, section)
+            onConfirm = { title, role, shape, accent, instruction, style, section, agentKind, workspaceFolder, approvalPolicy ->
+                viewModel.createSpecialistBot(
+                    title = title,
+                    roleLabel = role,
+                    shape = shape,
+                    accentHex = accent,
+                    systemInstruction = instruction,
+                    avatarStyle = style,
+                    sectionName = section,
+                    agentKind = agentKind,
+                    workspaceFolder = workspaceFolder,
+                    approvalPolicy = approvalPolicy
+                )
             },
             onDismiss = { showCrewCreateDialog = false }
         )

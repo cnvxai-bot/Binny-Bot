@@ -161,7 +161,7 @@ class OpenAiCompatibleService(
         }
 
         val url = EndpointValidator.resolveOpenAiChatCompletionsUrl(endpoint.baseUrl)
-        val systemPrompt = "You are BinnyLab's Structured Review Assistant. " +
+        val systemPrompt = "You are OpenCode Bot's Structured Review Assistant. " +
             "Respond strictly with valid JSON containing keys: " +
             "riskLevel (complexity/priority: one of LOW, MEDIUM, HIGH, CRITICAL), " +
             "summary (string), indicators (array of key findings/components), " +
@@ -241,7 +241,7 @@ class OpenAiCompatibleService(
             builder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
         if (endpoint.headerKey.isNotBlank() && !endpoint.headerKey.equals("Authorization", ignoreCase = true)) {
-            builder.header(endpoint.headerKey.trim(), "binnylab-client")
+            builder.header(endpoint.headerKey.trim(), "opencode-bot-client")
         }
         return builder
     }

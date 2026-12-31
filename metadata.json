@@ -1,6 +1,6 @@
 {
-  "name": "BinnyLab",
-  "description": "Multi-bot AI workspace for general chat, coding, and app building.",
+  "name": "OpenCode Bot",
+  "description": "Multi-bot AI workspace for coding agents, group workflows, approvals, and secure remote control.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
