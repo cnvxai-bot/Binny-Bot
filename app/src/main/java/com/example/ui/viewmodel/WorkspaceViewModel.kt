@@ -45,6 +45,7 @@ import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.ToolExecutionLog
+import com.example.domain.model.UnifiedSearchResults
 import com.example.domain.model.WorkspaceFileEntry
 import com.example.domain.model.resolveAgentProfile
 import com.example.domain.model.resolveBotEngine
@@ -111,7 +112,23 @@ data class ComputerUiState(
     val openFileContent: String = "",
     val browserResult: BrowseResult? = null,
     val isBrowsing: Boolean = false,
-    val browserError: String? = null
+    val browserError: String? = null,
+    val sandboxEnvVars: Map<String, String> = emptyMap()
+)
+
+data class UnifiedSearchUiState(
+    val query: String = "",
+    val isSearching: Boolean = false,
+    val results: UnifiedSearchResults = UnifiedSearchResults()
+)
+
+data class WorkflowPipelineRunState(
+    val sectionName: String,
+    val stageBotIds: List<String>,
+    val currentStageIndex: Int = 0,
+    val completedStageIds: Set<String> = emptySet(),
+    val isRunning: Boolean = false,
+    val errorMessage: String? = null
 )
 
 data class OpenAiPreset(
@@ -305,7 +322,9 @@ data class WorkspaceUiState(
     val pendingApprovals: List<PendingToolApproval> = emptyList(),
     val groupMemberIdsByThread: Map<String, List<String>> = emptyMap(),
     val remoteDesktopState: RemoteDesktopUiState = RemoteDesktopUiState(),
-    val agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap()
+    val agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap(),
+    val unifiedSearchState: UnifiedSearchUiState = UnifiedSearchUiState(),
+    val workflowRunState: WorkflowPipelineRunState? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -338,7 +357,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val computerStateFlow = MutableStateFlow(ComputerUiState())
     private val endpointFormFlow = MutableStateFlow(EndpointFormState())
     private val remoteDesktopFlow = MutableStateFlow(RemoteDesktopUiState())
+    private val unifiedSearchFlow = MutableStateFlow(UnifiedSearchUiState())
+    private val workflowRunStateFlow = MutableStateFlow<WorkflowPipelineRunState?>(null)
     private var remoteScreenPollJob: Job? = null
+    private var unifiedSearchJob: Job? = null
+    private var workflowPipelineJob: Job? = null
     private val activityFeedFlow = MutableStateFlow(
         listOf(
             WorkspaceActivityEvent(
@@ -428,9 +451,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val liveCollabFlow = combine(
         repository.approvalCoordinator.pendingApprovals,
         remoteDesktopFlow,
-        messageTransformFlow
-    ) { approvals, remote, transformState ->
-        LiveCollabBundle(approvals, remote, transformState)
+        messageTransformFlow,
+        unifiedSearchFlow,
+        workflowRunStateFlow
+    ) { approvals, remote, transformState, unifiedSearch, workflowRunState ->
+        LiveCollabBundle(approvals, remote, transformState, unifiedSearch, workflowRunState)
     }
 
     val uiState: StateFlow<WorkspaceUiState> = combine(
@@ -536,7 +561,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             attachedImageBitmap = interactive.bitmap,
             activeMemories = extras.memories,
             toolLogs = extras.toolLogs,
-            computerState = extras.computerState,
+            computerState = extras.computerState.copy(sandboxEnvVars = core.prefs.sandboxEnvVars),
             mutedBotIds = core.prefs.mutedBotIds,
             customSections = core.prefs.customSections,
             expandedSections = core.prefs.expandedSections,
@@ -557,7 +582,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             pendingApprovals = live.approvals,
             groupMemberIdsByThread = core.prefs.groupMemberIdsByThread,
             remoteDesktopState = syncedRemote,
-            agentProfiles = core.prefs.agentProfiles
+            agentProfiles = core.prefs.agentProfiles,
+            unifiedSearchState = live.unifiedSearch,
+            workflowRunState = live.workflowRunState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1428,6 +1455,174 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun runSectionWorkflow(sectionName: String, goal: String, stageBotIds: List<String>) {
+        val cleanedGoal = goal.trim()
+        val stages = stageBotIds.distinct()
+        if (cleanedGoal.isEmpty() || stages.isEmpty()) return
+        val snapshot = uiState.value
+        val threadsById = snapshot.threads.associateBy { it.id }
+        val handoffTemplate = snapshot.sectionWorkflows[sectionName]?.handoffPromptTemplate?.trim().orEmpty()
+
+        workflowPipelineJob?.cancel()
+        workflowPipelineJob = viewModelScope.launch {
+            var completed = emptySet<String>()
+            var previousBot: BotThread? = null
+            workflowRunStateFlow.value = WorkflowPipelineRunState(
+                sectionName = sectionName,
+                stageBotIds = stages,
+                currentStageIndex = 0,
+                completedStageIds = emptySet(),
+                isRunning = true,
+                errorMessage = null
+            )
+            recordActivity("Pipeline Started", "$sectionName (${stages.size} stages)")
+
+            for ((idx, botId) in stages.withIndex()) {
+                val targetBot = threadsById[botId]
+                if (targetBot == null) {
+                    workflowRunStateFlow.update {
+                        it?.copy(isRunning = false, errorMessage = "Stage bot '$botId' not found")
+                    }
+                    return@launch
+                }
+                workflowRunStateFlow.update {
+                    it?.copy(currentStageIndex = idx, isRunning = true, errorMessage = null)
+                }
+                val resolvedEngine = resolveBotEngine(
+                    thread = targetBot,
+                    endpoints = uiState.value.endpoints,
+                    sectionWorkflows = uiState.value.sectionWorkflows,
+                    customSections = uiState.value.customSections,
+                    globalActiveOpenAiId = uiState.value.activeOpenAiEndpointId,
+                    globalGeminiTier = uiState.value.preferredModelTier
+                )
+                setThreadAiState(
+                    botId,
+                    AiStreamState.Streaming(
+                        threadId = botId,
+                        partialText = "",
+                        statusLabel = "$sectionName stage ${idx + 1}/${stages.size}…"
+                    )
+                )
+                val stagePrompt = buildString {
+                    appendLine("Pipeline: $sectionName (Stage ${idx + 1} of ${stages.size})")
+                    appendLine("Goal: $cleanedGoal")
+                    if (handoffTemplate.isNotEmpty()) {
+                        appendLine("Handoff Instructions: $handoffTemplate")
+                    }
+                }.trim()
+
+                try {
+                    val (resolvedBot, reply) = repository.handoffBetweenBots(
+                        sourceBot = previousBot,
+                        targetThreadId = botId,
+                        handoffNote = stagePrompt,
+                        modelTier = resolvedEngine.geminiTier,
+                        activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
+                    )
+                    setThreadAiState(botId, AiStreamState.Idle)
+                    completed = completed + botId
+                    previousBot = resolvedBot
+                    workflowRunStateFlow.update {
+                        it?.copy(completedStageIds = completed)
+                    }
+                    notifyTaskDone(resolvedBot.id, resolvedBot.title, reply)
+                } catch (e: CancellationException) {
+                    setThreadAiState(botId, AiStreamState.Idle)
+                    workflowRunStateFlow.update { it?.copy(isRunning = false) }
+                    throw e
+                } catch (e: Exception) {
+                    val msg = e.localizedMessage ?: "Pipeline failed at ${targetBot.title}"
+                    setThreadAiState(botId, AiStreamState.Error(botId, msg))
+                    workflowRunStateFlow.update {
+                        it?.copy(isRunning = false, errorMessage = msg)
+                    }
+                    recordActivity("Pipeline Error", "$sectionName: $msg", isError = true)
+                    _toastEvents.tryEmit(msg)
+                    return@launch
+                }
+            }
+
+            workflowRunStateFlow.update { it?.copy(isRunning = false, errorMessage = null) }
+            recordActivity("Pipeline Finished", "$sectionName completed ${stages.size} stages")
+            _toastEvents.tryEmit("$sectionName pipeline finished")
+        }
+    }
+
+    fun stopSectionWorkflow() {
+        workflowPipelineJob?.cancel()
+        workflowPipelineJob = null
+        val activeState = workflowRunStateFlow.value
+        val activeStageBotId = activeState?.stageBotIds?.getOrNull(activeState.currentStageIndex)
+        if (activeStageBotId != null) {
+            setThreadAiState(activeStageBotId, AiStreamState.Idle)
+        }
+        workflowRunStateFlow.update { it?.copy(isRunning = false) }
+        _toastEvents.tryEmit("Pipeline stopped")
+    }
+
+    fun handoffBotToBot(
+        sourceBotId: String,
+        targetBotId: String,
+        handoffNote: String,
+        openTargetAfter: Boolean
+    ) {
+        val cleanedNote = handoffNote.trim()
+        if (cleanedNote.isEmpty()) {
+            _toastEvents.tryEmit("Handoff instructions cannot be empty")
+            return
+        }
+        val stateSnapshot = uiState.value
+        val sourceBot = stateSnapshot.threads.find { it.id == sourceBotId }
+        val targetBot = stateSnapshot.threads.find { it.id == targetBotId } ?: return
+        val resolvedEngine = resolveBotEngine(
+            thread = targetBot,
+            endpoints = stateSnapshot.endpoints,
+            sectionWorkflows = stateSnapshot.sectionWorkflows,
+            customSections = stateSnapshot.customSections,
+            globalActiveOpenAiId = stateSnapshot.activeOpenAiEndpointId,
+            globalGeminiTier = stateSnapshot.preferredModelTier
+        )
+        setThreadAiState(
+            targetBot.id,
+            AiStreamState.Streaming(
+                threadId = targetBot.id,
+                partialText = "",
+                statusLabel = "Handoff from ${sourceBot?.title ?: "teammate"}…"
+            )
+        )
+        activeJobsByThread[targetBot.id]?.cancel()
+        activeJobsByThread[targetBot.id] = viewModelScope.launch {
+            try {
+                val (resolved, reply) = repository.handoffBetweenBots(
+                    sourceBot = sourceBot,
+                    targetThreadId = targetBot.id,
+                    handoffNote = cleanedNote,
+                    modelTier = resolvedEngine.geminiTier,
+                    activeOpenAiEndpoint = resolvedEngine.openAiEndpoint
+                )
+                setThreadAiState(targetBot.id, AiStreamState.Idle)
+                if (openTargetAfter) {
+                    repository.setActiveThreadId(resolved.id)
+                }
+                recordActivity("Bot Handoff", "${sourceBot?.title ?: sourceBotId} → ${resolved.title}")
+                notifyTaskDone(resolved.id, resolved.title, reply)
+                _toastEvents.tryEmit("Handed off to ${resolved.title}")
+            } catch (e: CancellationException) {
+                setThreadAiState(targetBot.id, AiStreamState.Idle)
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Bot handoff failed", e)
+                val msg = e.localizedMessage ?: "Bot handoff failed"
+                setThreadAiState(targetBot.id, AiStreamState.Error(targetBot.id, msg))
+                recordActivity("Handoff Error", msg, isError = true)
+                _toastEvents.tryEmit(msg)
+            } finally {
+                activeJobsByThread.remove(targetBot.id)
+            }
+        }
+    }
+
     fun renameCustomSection(oldName: String, newName: String) {
         val cleanedNew = newName.trim()
         if (cleanedNew.isEmpty()) {
@@ -1974,7 +2169,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private data class LiveCollabBundle(
         val approvals: List<PendingToolApproval>,
         val remoteDesktop: RemoteDesktopUiState,
-        val transformState: MessageTransformState?
+        val transformState: MessageTransformState?,
+        val unifiedSearch: UnifiedSearchUiState,
+        val workflowRunState: WorkflowPipelineRunState?
     )
 
     // Live Computer, Terminal, Files, Browser & Memory actions
@@ -2173,7 +2370,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         language: String,
         code: String,
         scriptPath: String? = null,
-        saveFirst: Boolean = false
+        saveFirst: Boolean = false,
+        envOverride: Map<String, String> = emptyMap()
     ) {
         val thread = uiState.value.activeThread ?: return
         if (code.isBlank()) return
@@ -2186,7 +2384,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     language = language,
                     code = code,
                     scriptPath = cleanedPath,
-                    saveFirst = saveFirst
+                    saveFirst = saveFirst,
+                    envOverride = envOverride
                 )
             }.onSuccess { result ->
                 val updatedHistory = (computerStateFlow.value.scriptHistory + result).takeLast(30)
@@ -2201,6 +2400,52 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }.onFailure { err ->
                 computerStateFlow.value = computerStateFlow.value.copy(isRunningScript = false)
                 _toastEvents.tryEmit(err.localizedMessage ?: "Script execution failed")
+            }
+        }
+    }
+
+    fun setSandboxEnvVar(key: String, value: String) {
+        viewModelScope.launch {
+            repository.setSandboxEnvVar(key, value)
+        }
+    }
+
+    fun removeSandboxEnvVar(key: String) {
+        viewModelScope.launch {
+            repository.removeSandboxEnvVar(key)
+        }
+    }
+
+    fun setSandboxEnvVars(vars: Map<String, String>) {
+        viewModelScope.launch {
+            repository.setSandboxEnvVars(vars)
+        }
+    }
+
+    fun updateUnifiedSearchQuery(query: String) {
+        unifiedSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            unifiedSearchFlow.value = UnifiedSearchUiState(
+                query = query,
+                isSearching = false,
+                results = UnifiedSearchResults()
+            )
+            return
+        }
+        unifiedSearchFlow.update { it.copy(query = query, isSearching = true) }
+        unifiedSearchJob = viewModelScope.launch {
+            delay(180L)
+            val threadsSnapshot = uiState.value.threads
+            val results = runCatching {
+                repository.unifiedSearch(trimmed, threadsSnapshot)
+            }.getOrDefault(UnifiedSearchResults(query = trimmed))
+            unifiedSearchFlow.update {
+                if (it.query == query) {
+                    it.copy(isSearching = false, results = results)
+                } else {
+                    it
+                }
             }
         }
     }
@@ -2646,6 +2891,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         super.onCleared()
         remoteScreenPollJob?.cancel()
+        unifiedSearchJob?.cancel()
+        workflowPipelineJob?.cancel()
         activeJobsByThread.values.forEach { it.cancel() }
         activeJobsByThread.clear()
     }

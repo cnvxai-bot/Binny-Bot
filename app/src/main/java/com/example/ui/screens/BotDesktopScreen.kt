@@ -132,7 +132,7 @@ fun BotDesktopScreen(
     onClearToolLogs: () -> Unit,
     onSelectSpawnedBot: (String) -> Unit,
     onDismiss: () -> Unit,
-    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit = { _, _, _, _ -> },
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean, envOverride: Map<String, String>) -> Unit = { _, _, _, _, _ -> },
     onClearScriptHistory: () -> Unit = {},
     onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> },
     initialScriptSource: String = "",
@@ -146,7 +146,10 @@ fun BotDesktopScreen(
     onSendRemoteKeyOrText: (String?, String?) -> Unit = { _, _ -> },
     onRunRemoteShell: (String) -> Unit = {},
     onSetRealLinuxShellMode: (Boolean) -> Unit = {},
-    onStopTerminalCommand: () -> Unit = {}
+    onStopTerminalCommand: () -> Unit = {},
+    onSetSandboxEnvVar: (String, String) -> Unit = { _, _ -> },
+    onRemoveSandboxEnvVar: (String) -> Unit = {},
+    onApplySandboxEnvVars: (Map<String, String>) -> Unit = {}
 ) {
     var phase by remember(thread.id, playConnectionIntro) {
         mutableStateOf(if (playConnectionIntro) ConnectionPhase.INTRO else ConnectionPhase.DESKTOP)
@@ -447,7 +450,11 @@ fun BotDesktopScreen(
                                 onOpenSpawnedBot = { id ->
                                     onSelectSpawnedBot(id)
                                     onDismiss()
-                                }
+                                },
+                                botId = thread.id,
+                                onSetSandboxEnvVar = onSetSandboxEnvVar,
+                                onRemoveSandboxEnvVar = onRemoveSandboxEnvVar,
+                                onApplySandboxEnvVars = onApplySandboxEnvVars
                             )
                         }
                     }
@@ -613,7 +620,7 @@ private fun LiveDesktopFrame(
     scriptSource: String,
     scriptLanguage: String,
     scriptTrigger: Int,
-    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit,
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean, envOverride: Map<String, String>) -> Unit,
     onClearScriptHistory: () -> Unit,
     onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit,
     onOpenScriptsWithSource: (language: String, code: String) -> Unit,
@@ -621,7 +628,11 @@ private fun LiveDesktopFrame(
     onAddMemory: (String, String, String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onClearToolLogs: () -> Unit,
-    onOpenSpawnedBot: (String) -> Unit
+    onOpenSpawnedBot: (String) -> Unit,
+    botId: String,
+    onSetSandboxEnvVar: (String, String) -> Unit,
+    onRemoveSandboxEnvVar: (String) -> Unit,
+    onApplySandboxEnvVars: (Map<String, String>) -> Unit
 ) {
     val density = LocalDensity.current
     val clockTime = remember {
@@ -735,7 +746,12 @@ private fun LiveDesktopFrame(
                             onSaveScript = onSaveFile,
                             onLoadWorkspaceScript = onLoadScriptFile,
                             onClearOutput = onClearScriptHistory,
-                            onAskBot = onAskBotAboutSnippet
+                            onAskBot = onAskBotAboutSnippet,
+                            botId = botId,
+                            sandboxEnvVars = computerState.sandboxEnvVars,
+                            onSetSandboxEnvVar = onSetSandboxEnvVar,
+                            onRemoveSandboxEnvVar = onRemoveSandboxEnvVar,
+                            onApplySandboxEnvVars = onApplySandboxEnvVars
                         )
 
                         DesktopApp.BROWSER -> DesktopBrowserContent(

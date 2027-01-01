@@ -194,7 +194,11 @@ fun BinnyLabApp(
                         onApplyAgentProfileToBots = viewModel::applyAgentProfileToMatchingBots,
                         onImportAgentAvatarPhoto = viewModel::importAgentAvatarPhoto,
                         onImportBotAvatarPhoto = viewModel::importBotAvatarPhoto,
-                        onRemoveBotAvatarPhoto = viewModel::removeBotAvatarPhoto
+                        onRemoveBotAvatarPhoto = viewModel::removeBotAvatarPhoto,
+                        onSetSandboxEnvVar = viewModel::setSandboxEnvVar,
+                        onRemoveSandboxEnvVar = viewModel::removeSandboxEnvVar,
+                        onApplySandboxEnvVars = viewModel::setSandboxEnvVars,
+                        onUnifiedSearchQueryChange = viewModel::updateUnifiedSearchQuery
                     )
                 }
 
@@ -211,6 +215,7 @@ fun BinnyLabApp(
                         globalGeminiTier = uiState.preferredModelTier,
                         memoryCountsByThread = uiState.memoryCountsByThread,
                         skillCountsByThread = uiState.skillCountsByThread,
+                        workflowRunState = uiState.workflowRunState,
                         onSelectThread = { id ->
                             viewModel.selectThread(id)
                             navController.popBackStack()
@@ -228,6 +233,10 @@ fun BinnyLabApp(
                             )
                             navController.popBackStack()
                         },
+                        onUpsertSectionWorkflow = viewModel::upsertSectionWorkflow,
+                        onRunSectionWorkflow = viewModel::runSectionWorkflow,
+                        onStopSectionWorkflow = viewModel::stopSectionWorkflow,
+                        onHandoffBotToBot = viewModel::handoffBotToBot,
                         onOpenCreateBot = { showCrewCreateDialog = true },
                         onBack = { navController.popBackStack() }
                     )

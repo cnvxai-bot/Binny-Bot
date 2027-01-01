@@ -49,7 +49,8 @@ data class WorkspacePreferences(
     val groupMemberIdsByThread: Map<String, List<String>> = emptyMap(),
     val remoteComputerConfig: RemoteComputerConfig = RemoteComputerConfig(),
     val agentProfiles: Map<CodingAgentKind, AgentProfileConfig> = emptyMap(),
-    val botCustomAvatarPaths: Map<String, String> = emptyMap()
+    val botCustomAvatarPaths: Map<String, String> = emptyMap(),
+    val sandboxEnvVars: Map<String, String> = emptyMap()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -79,6 +80,7 @@ class PreferencesRepository(private val context: Context) {
         val REMOTE_POLL_MS = stringPreferencesKey("remote_poll_ms")
         val AGENT_PROFILES = stringPreferencesKey("coding_agent_profiles")
         val BOT_CUSTOM_AVATAR_PATHS = stringPreferencesKey("bot_custom_avatar_paths")
+        val SANDBOX_ENV_VARS = stringPreferencesKey("sandbox_env_vars")
     }
 
     val preferences: Flow<WorkspacePreferences> = context.workspacePrefsDataStore.data.map { prefs ->
@@ -118,7 +120,8 @@ class PreferencesRepository(private val context: Context) {
                 pollIntervalMs = prefs[Keys.REMOTE_POLL_MS]?.toIntOrNull()?.coerceIn(400, 10_000) ?: 1200
             ),
             agentProfiles = decodeAgentProfiles(prefs[Keys.AGENT_PROFILES]),
-            botCustomAvatarPaths = decodeAssignments(prefs[Keys.BOT_CUSTOM_AVATAR_PATHS])
+            botCustomAvatarPaths = decodeAssignments(prefs[Keys.BOT_CUSTOM_AVATAR_PATHS]),
+            sandboxEnvVars = decodeAssignments(prefs[Keys.SANDBOX_ENV_VARS])
         )
     }
 
@@ -245,7 +248,9 @@ class PreferencesRepository(private val context: Context) {
                 sectionName = cleanedName,
                 description = workflow.description.trim(),
                 workflowInstruction = workflow.workflowInstruction.trim(),
-                defaultEndpointId = workflow.defaultEndpointId?.trim()?.takeIf { it.isNotEmpty() }
+                defaultEndpointId = workflow.defaultEndpointId?.trim()?.takeIf { it.isNotEmpty() },
+                pipelineBotIds = workflow.pipelineBotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                handoffPromptTemplate = workflow.handoffPromptTemplate.trim()
             )
             prefs[Keys.SECTION_WORKFLOWS] = encodeWorkflows(map)
         }
@@ -432,6 +437,39 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setSandboxEnvVar(key: String, value: String) {
+        val cleanedKey = key.trim()
+        if (cleanedKey.isEmpty()) return
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.SANDBOX_ENV_VARS]).toMutableMap()
+            map[cleanedKey] = value
+            prefs[Keys.SANDBOX_ENV_VARS] = encodeAssignments(map)
+        }
+    }
+
+    suspend fun removeSandboxEnvVar(key: String) {
+        val cleanedKey = key.trim()
+        if (cleanedKey.isEmpty()) return
+        context.workspacePrefsDataStore.edit { prefs ->
+            val map = decodeAssignments(prefs[Keys.SANDBOX_ENV_VARS]).toMutableMap()
+            map.remove(cleanedKey)
+            prefs[Keys.SANDBOX_ENV_VARS] = encodeAssignments(map)
+        }
+    }
+
+    suspend fun setSandboxEnvVars(vars: Map<String, String>) {
+        val cleaned = linkedMapOf<String, String>()
+        vars.forEach { (k, v) ->
+            val trimmedKey = k.trim()
+            if (trimmedKey.isNotEmpty()) {
+                cleaned[trimmedKey] = v
+            }
+        }
+        context.workspacePrefsDataStore.edit { prefs ->
+            prefs[Keys.SANDBOX_ENV_VARS] = encodeAssignments(cleaned)
+        }
+    }
+
     companion object {
         fun decodeAssignments(raw: String?): Map<String, String> {
             if (raw.isNullOrBlank()) return emptyMap()
@@ -511,11 +549,22 @@ class PreferencesRepository(private val context: Context) {
                     val item = root.optJSONObject(key) ?: continue
                     val sectionName = item.optString("sectionName").ifBlank { key }.trim()
                     if (sectionName.isEmpty()) continue
+                    val pipelineArr = item.optJSONArray("pipelineBotIds")
+                    val pipelineIds = buildList {
+                        if (pipelineArr != null) {
+                            for (i in 0 until pipelineArr.length()) {
+                                val id = pipelineArr.optString(i).trim()
+                                if (id.isNotEmpty()) add(id)
+                            }
+                        }
+                    }.distinct()
                     map[sectionName] = SectionWorkflow(
                         sectionName = sectionName,
                         description = item.optString("description").trim(),
                         workflowInstruction = item.optString("workflowInstruction").trim(),
-                        defaultEndpointId = item.optString("defaultEndpointId").trim().takeIf { it.isNotEmpty() }
+                        defaultEndpointId = item.optString("defaultEndpointId").trim().takeIf { it.isNotEmpty() },
+                        pipelineBotIds = pipelineIds,
+                        handoffPromptTemplate = item.optString("handoffPromptTemplate").trim()
                     )
                 }
                 map.toMap()
@@ -531,6 +580,14 @@ class PreferencesRepository(private val context: Context) {
                 obj.put("workflowInstruction", wf.workflowInstruction)
                 if (!wf.defaultEndpointId.isNullOrBlank()) {
                     obj.put("defaultEndpointId", wf.defaultEndpointId)
+                }
+                if (wf.pipelineBotIds.isNotEmpty()) {
+                    val arr = JSONArray()
+                    wf.pipelineBotIds.forEach { arr.put(it) }
+                    obj.put("pipelineBotIds", arr)
+                }
+                if (wf.handoffPromptTemplate.isNotBlank()) {
+                    obj.put("handoffPromptTemplate", wf.handoffPromptTemplate)
                 }
                 root.put(key, obj)
             }

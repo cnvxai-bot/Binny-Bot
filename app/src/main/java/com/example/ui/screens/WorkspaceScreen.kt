@@ -120,7 +120,7 @@ fun WorkspaceScreen(
     onSaveCustomTemplate: (com.example.domain.model.CustomSlashTemplate) -> Unit = {},
     onDeleteCustomTemplate: (String) -> Unit = {},
     onExportReport: (com.example.domain.model.ReportFormat) -> Unit = {},
-    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit = { _, _, _, _ -> },
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean, envOverride: Map<String, String>) -> Unit = { _, _, _, _, _ -> },
     onClearScriptHistory: () -> Unit = {},
     onLoadScriptFile: (path: String, onLoaded: (String) -> Unit) -> Unit = { _, _ -> },
     onCreateGroupChat: (String, String, List<String>, Long, String, String?) -> Unit = { _, _, _, _, _, _ -> },
@@ -152,7 +152,11 @@ fun WorkspaceScreen(
     onApplyAgentProfileToBots: (CodingAgentKind) -> Unit = {},
     onImportAgentAvatarPhoto: (CodingAgentKind, Uri, (String) -> Unit) -> Unit = { _, _, _ -> },
     onImportBotAvatarPhoto: (String, Uri) -> Unit = { _, _ -> },
-    onRemoveBotAvatarPhoto: (String) -> Unit = {}
+    onRemoveBotAvatarPhoto: (String) -> Unit = {},
+    onSetSandboxEnvVar: (String, String) -> Unit = { _, _ -> },
+    onRemoveSandboxEnvVar: (String) -> Unit = {},
+    onApplySandboxEnvVars: (Map<String, String>) -> Unit = {},
+    onUnifiedSearchQueryChange: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showNotifications by remember { mutableStateOf(false) }
@@ -175,6 +179,7 @@ fun WorkspaceScreen(
     var desktopScriptSource by remember { mutableStateOf("") }
     var desktopScriptLanguage by remember { mutableStateOf("python") }
     var desktopScriptTrigger by remember { mutableStateOf(0) }
+    var showUnifiedSearch by remember { mutableStateOf(false) }
     var askedNotificationOnce by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -264,7 +269,13 @@ fun WorkspaceScreen(
                             thinkingThreadId = thinkingThreadId,
                             runningThreadIds = uiState.runningThreadIds,
                             pendingApprovalThreadIds = pendingApprovalThreadIds,
-                            onOpenCreateGroupChat = { showCreateGroupDialog = true }
+                            onOpenCreateGroupChat = { showCreateGroupDialog = true },
+                            onOpenUnifiedSearch = {
+                                if (uiState.searchQuery.isNotBlank() && uiState.unifiedSearchState.query.isBlank()) {
+                                    onUnifiedSearchQueryChange(uiState.searchQuery)
+                                }
+                                showUnifiedSearch = true
+                            }
                         )
                         VerticalDivider(
                             thickness = 1.dp,
@@ -419,6 +430,13 @@ fun WorkspaceScreen(
                             onOpenCreateGroupChat = {
                                 scope.launch { drawerState.close() }
                                 showCreateGroupDialog = true
+                            },
+                            onOpenUnifiedSearch = {
+                                scope.launch { drawerState.close() }
+                                if (uiState.searchQuery.isNotBlank() && uiState.unifiedSearchState.query.isBlank()) {
+                                    onUnifiedSearchQueryChange(uiState.searchQuery)
+                                }
+                                showUnifiedSearch = true
                             }
                         )
                     }
@@ -695,7 +713,10 @@ fun WorkspaceScreen(
             onSendRemoteKeyOrText = onSendRemoteKeyOrText,
             onRunRemoteShell = onRunRemoteShell,
             onSetRealLinuxShellMode = onSetRealLinuxShellMode,
-            onStopTerminalCommand = onStopTerminalCommand
+            onStopTerminalCommand = onStopTerminalCommand,
+            onSetSandboxEnvVar = onSetSandboxEnvVar,
+            onRemoveSandboxEnvVar = onRemoveSandboxEnvVar,
+            onApplySandboxEnvVars = onApplySandboxEnvVars
         )
     }
 
@@ -783,6 +804,36 @@ fun WorkspaceScreen(
                 ensureNotificationPermissionIfNeeded()
                 onSendMessage(prompt)
             }
+        )
+    }
+
+    if (showUnifiedSearch) {
+        UnifiedSearchSheet(
+            searchState = uiState.unifiedSearchState,
+            onQueryChange = onUnifiedSearchQueryChange,
+            onSelectBot = { botId ->
+                onSelectThread(botId)
+            },
+            onSelectMessageHit = { hit ->
+                onSelectThread(hit.threadId)
+            },
+            onSelectFileHit = { hit ->
+                if (hit.scope == FileScope.BOT) {
+                    onSelectThread(hit.threadId)
+                }
+                onSelectFileScope(hit.scope)
+                onOpenWorkspaceFile(hit.relativePath)
+                desktopInitialApp = DesktopApp.FILES
+                desktopPlayIntro = false
+                showDesktopScreen = true
+            },
+            onSelectToolLogHit = { hit ->
+                onSelectThread(hit.threadId)
+                desktopInitialApp = DesktopApp.TERMINAL
+                desktopPlayIntro = false
+                showDesktopScreen = true
+            },
+            onDismiss = { showUnifiedSearch = false }
         )
     }
 }
