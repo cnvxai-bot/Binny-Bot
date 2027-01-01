@@ -49,6 +49,9 @@ import com.example.domain.model.MessageThinkingHelper
 import com.example.domain.model.PendingToolApproval
 import com.example.domain.model.RemoteComputerConfig
 import com.example.domain.model.ReportFormat
+import com.example.domain.model.SearchFileHit
+import com.example.domain.model.SearchMessageHit
+import com.example.domain.model.SearchToolLogHit
 import com.example.domain.model.SectionWorkflow
 import com.example.domain.model.ShellCommandResult
 import com.example.domain.model.StructuredTriageResult
@@ -56,6 +59,7 @@ import com.example.domain.model.ThreadReportExporter
 import com.example.domain.model.ToolApprovalPolicy
 import com.example.domain.model.ToolCallRequest
 import com.example.domain.model.ToolExecutionLog
+import com.example.domain.model.UnifiedSearchResults
 import com.example.domain.model.WorkspaceFileEntry
 import com.example.domain.model.resolveBotEngine
 import com.example.domain.model.resolveBotSection
@@ -336,6 +340,15 @@ class WorkspaceRepository(
         prefsRepo.upsertSectionWorkflow(workflow)
     }
 
+    suspend fun setSandboxEnvVar(key: String, value: String) =
+        prefsRepo.setSandboxEnvVar(key, value)
+
+    suspend fun removeSandboxEnvVar(key: String) =
+        prefsRepo.removeSandboxEnvVar(key)
+
+    suspend fun setSandboxEnvVars(vars: Map<String, String>) =
+        prefsRepo.setSandboxEnvVars(vars)
+
     suspend fun renameCustomSection(oldName: String, newName: String) {
         prefsRepo.renameCustomSection(oldName, newName)
     }
@@ -458,9 +471,15 @@ class WorkspaceRepository(
     suspend fun deleteWorkspaceFile(threadId: String, path: String, scope: FileScope): Boolean =
         withContext(Dispatchers.IO) { fileWorkspace.deletePath(threadId, path, scope) }
 
-    suspend fun runShellCommand(threadId: String, command: String): ShellCommandResult =
+    suspend fun runShellCommand(
+        threadId: String,
+        command: String,
+        envOverride: Map<String, String> = emptyMap()
+    ): ShellCommandResult =
         withContext(Dispatchers.IO) {
-            val result = shellRunner.execute(threadId, command)
+            val storedEnv = prefsRepo.preferences.first().sandboxEnvVars
+            val mergedEnv = if (envOverride.isEmpty()) storedEnv else storedEnv + envOverride
+            val result = shellRunner.execute(threadId, command, mergedEnv)
             dao.insertToolLog(
                 ToolExecutionLog(
                     threadId = threadId,
@@ -543,7 +562,8 @@ class WorkspaceRepository(
         language: String,
         code: String,
         scriptPath: String? = null,
-        saveFirst: Boolean = false
+        saveFirst: Boolean = false,
+        envOverride: Map<String, String> = emptyMap()
     ): ScriptExecutionResult = withContext(Dispatchers.IO) {
         val cleanedPath = scriptPath?.trim()?.takeIf { it.isNotEmpty() }
         if (saveFirst && cleanedPath != null) {
@@ -555,11 +575,14 @@ class WorkspaceRepository(
                 append = false
             )
         }
+        val storedEnv = prefsRepo.preferences.first().sandboxEnvVars
+        val mergedEnv = if (envOverride.isEmpty()) storedEnv else storedEnv + envOverride
         val result = scriptRunner.runScript(
             threadId = threadId,
             language = language,
             code = code,
-            scriptPath = cleanedPath
+            scriptPath = cleanedPath,
+            customEnvVars = mergedEnv
         )
         dao.insertToolLog(
             ToolExecutionLog(
@@ -1452,6 +1475,212 @@ class WorkspaceRepository(
         modelTier = modelTier,
         activeOpenAiEndpoint = activeOpenAiEndpoint
     )
+
+    suspend fun handoffBetweenBots(
+        sourceBot: BotThread?,
+        targetThreadId: String,
+        handoffNote: String,
+        modelTier: GeminiModelTier,
+        activeOpenAiEndpoint: EndpointConfig?
+    ): Pair<BotThread, String> {
+        val sourceLatest = sourceBot?.let { src ->
+            dao.getMessagesSnapshot(src.id)
+                .map { it.toDomain() }
+                .lastOrNull { it.senderType == MessageSenderType.BOT }
+                ?.content
+        }.orEmpty()
+        val combinedTask = buildString {
+            appendLine(handoffNote.trim())
+            if (sourceBot != null && sourceLatest.isNotBlank()) {
+                appendLine()
+                appendLine("Previous output from ${sourceBot.title} (${sourceBot.roleLabel}):")
+                appendLine("---")
+                appendLine(sourceLatest.take(4_500))
+                appendLine("---")
+            }
+        }.trim()
+        if (sourceBot != null) {
+            dao.insertMessage(
+                ChatMessage(
+                    threadId = sourceBot.id,
+                    senderType = MessageSenderType.TOOL_CARD,
+                    senderName = "Handoff → $targetThreadId",
+                    accentHex = sourceBot.accentHex,
+                    content = handoffNote.trim(),
+                    actionLabel = "OPEN_BOT:$targetThreadId",
+                    createdAt = System.currentTimeMillis()
+                ).toEntity()
+            )
+        }
+        return delegateToExistingBot(
+            parentThreadTitle = sourceBot?.title ?: "Workflow Pipeline",
+            parentThreadId = sourceBot?.id,
+            targetBotQuery = targetThreadId,
+            task = combinedTask,
+            sharedFile = null,
+            modelTier = modelTier,
+            activeOpenAiEndpoint = activeOpenAiEndpoint
+        )
+    }
+
+    suspend fun unifiedSearch(
+        query: String,
+        allThreads: List<BotThread>
+    ): UnifiedSearchResults = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext UnifiedSearchResults()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        val escapedLike = trimmed
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+
+        val threadsById = allThreads.associateBy { it.id }
+
+        val botHits = allThreads.filter { bot ->
+            bot.title.lowercase(Locale.ROOT).contains(lower) ||
+                bot.roleLabel.lowercase(Locale.ROOT).contains(lower) ||
+                bot.lastPreview.lowercase(Locale.ROOT).contains(lower)
+        }
+
+        val messageHits = dao.searchMessages(escapedLike, 40).mapNotNull { entity ->
+            val msg = entity.toDomain()
+            if (msg.senderType == MessageSenderType.APPROVAL_CARD) return@mapNotNull null
+            val bot = threadsById[msg.threadId]
+            SearchMessageHit(
+                messageId = msg.id,
+                threadId = msg.threadId,
+                botTitle = bot?.title ?: msg.threadId,
+                botAccentHex = bot?.accentHex ?: msg.accentHex,
+                senderName = msg.senderName,
+                snippet = extractMatchSnippet(msg.content, lower),
+                createdAt = msg.createdAt
+            )
+        }
+
+        val logHits = dao.searchToolLogs(escapedLike, 40).map { entity ->
+            val log = entity.toDomain()
+            val bot = threadsById[log.threadId]
+            SearchToolLogHit(
+                logId = log.id,
+                threadId = log.threadId,
+                botTitle = bot?.title ?: log.threadId,
+                toolName = log.toolName,
+                summary = log.summary,
+                outputPreview = log.outputPreview,
+                isSuccess = log.isSuccess,
+                durationMs = log.durationMs,
+                createdAt = log.createdAt
+            )
+        }
+
+        val fileHits = mutableListOf<SearchFileHit>()
+        val seenFiles = HashSet<String>()
+        // Search shared files first
+        val sharedEntries = runCatching {
+            fileWorkspace.listFiles(
+                threadId = allThreads.firstOrNull()?.id ?: "assistant",
+                relativePath = ".",
+                scope = FileScope.SHARED,
+                recursive = true
+            )
+        }.getOrDefault(emptyList())
+        sharedEntries.filter { !it.isDirectory }.forEach { entry ->
+            val dedupKey = "SHARED:${entry.relativePath}"
+            if (seenFiles.add(dedupKey)) {
+                matchWorkspaceFileEntry(
+                    threadId = allThreads.firstOrNull()?.id ?: "assistant",
+                    botTitle = "Shared Team",
+                    entry = entry,
+                    lowerQuery = lower
+                )?.let(fileHits::add)
+            }
+        }
+        // Search each bot's private workspace files
+        for (bot in allThreads) {
+            if (fileHits.size >= 40) break
+            val entries = runCatching {
+                fileWorkspace.listFiles(bot.id, ".", FileScope.BOT, recursive = true)
+            }.getOrDefault(emptyList())
+            for (entry in entries) {
+                if (entry.isDirectory) continue
+                val dedupKey = "BOT:${bot.effectiveWorkspaceSlug}:${entry.relativePath}"
+                if (!seenFiles.add(dedupKey)) continue
+                matchWorkspaceFileEntry(
+                    threadId = bot.id,
+                    botTitle = bot.title,
+                    entry = entry,
+                    lowerQuery = lower
+                )?.let(fileHits::add)
+                if (fileHits.size >= 40) break
+            }
+        }
+
+        UnifiedSearchResults(
+            query = trimmed,
+            botHits = botHits,
+            messageHits = messageHits,
+            fileHits = fileHits,
+            logHits = logHits
+        )
+    }
+
+    private fun matchWorkspaceFileEntry(
+        threadId: String,
+        botTitle: String,
+        entry: WorkspaceFileEntry,
+        lowerQuery: String
+    ): SearchFileHit? {
+        val pathMatches = entry.relativePath.lowercase(Locale.ROOT).contains(lowerQuery)
+        if (pathMatches) {
+            return SearchFileHit(
+                threadId = threadId,
+                botTitle = botTitle,
+                scope = entry.scope,
+                relativePath = entry.relativePath,
+                sizeBytes = entry.sizeBytes,
+                matchedInContent = false,
+                snippet = "Path match · ${entry.sizeBytes} bytes"
+            )
+        }
+        if (entry.sizeBytes in 1L..65_536L && isLikelyTextPath(entry.relativePath)) {
+            val content = runCatching {
+                fileWorkspace.readFileText(threadId, entry.relativePath, entry.scope)
+            }.getOrNull() ?: return null
+            if (content.lowercase(Locale.ROOT).contains(lowerQuery)) {
+                return SearchFileHit(
+                    threadId = threadId,
+                    botTitle = botTitle,
+                    scope = entry.scope,
+                    relativePath = entry.relativePath,
+                    sizeBytes = entry.sizeBytes,
+                    matchedInContent = true,
+                    snippet = extractMatchSnippet(content, lowerQuery)
+                )
+            }
+        }
+        return null
+    }
+
+    private fun isLikelyTextPath(path: String): Boolean {
+        val lower = path.lowercase(Locale.ROOT)
+        return lower.endsWith(".py") || lower.endsWith(".sh") || lower.endsWith(".kt") ||
+            lower.endsWith(".java") || lower.endsWith(".ts") || lower.endsWith(".js") ||
+            lower.endsWith(".json") || lower.endsWith(".md") || lower.endsWith(".txt") ||
+            lower.endsWith(".xml") || lower.endsWith(".yaml") || lower.endsWith(".yml") ||
+            lower.endsWith(".csv") || lower.endsWith(".log") || !lower.contains('.')
+    }
+
+    private fun extractMatchSnippet(text: String, lowerQuery: String): String {
+        val collapsed = text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        val idx = collapsed.lowercase(Locale.ROOT).indexOf(lowerQuery)
+        if (idx < 0) return collapsed.take(140)
+        val start = (idx - 42).coerceAtLeast(0)
+        val end = (idx + lowerQuery.length + 78).coerceAtMost(collapsed.length)
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < collapsed.length) "…" else ""
+        return prefix + collapsed.substring(start, end) + suffix
+    }
 
     private suspend fun delegateToExistingBot(
         parentThreadTitle: String,

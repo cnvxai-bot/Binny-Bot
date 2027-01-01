@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,6 +64,7 @@ import com.example.domain.model.WorkspaceSections
 import com.example.domain.model.resolveBotEngine
 import com.example.domain.model.resolveBotSection
 import com.example.ui.components.BotAvatar
+import com.example.ui.viewmodel.WorkflowPipelineRunState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,16 +80,22 @@ fun CrewOverviewScreen(
     globalGeminiTier: GeminiModelTier = GeminiModelTier.HYDROGEN_BALANCED,
     memoryCountsByThread: Map<String, Int> = emptyMap(),
     skillCountsByThread: Map<String, Int> = emptyMap(),
+    workflowRunState: WorkflowPipelineRunState? = null,
     onSelectThread: (String) -> Unit,
     onMoveBotToSection: (String, String) -> Unit = { _, _ -> },
     onDelegateTask: (String, String) -> Unit = { _, _ -> },
     onAskBotToReviewOrHelp: (String, String) -> Unit = { _, _ -> },
+    onUpsertSectionWorkflow: (SectionWorkflow) -> Unit = {},
+    onRunSectionWorkflow: (String, String, List<String>) -> Unit = { _, _, _ -> },
+    onStopSectionWorkflow: () -> Unit = {},
+    onHandoffBotToBot: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenCreateBot: () -> Unit,
     onBack: () -> Unit
 ) {
     var selectedSectionFilter by remember { mutableStateOf<String?>(null) }
     var moveTargetBot by remember { mutableStateOf<BotThread?>(null) }
     var delegateTargetBot by remember { mutableStateOf<BotThread?>(null) }
+    var handoffSourceBot by remember { mutableStateOf<BotThread?>(null) }
 
     val availableSections = remember(customSections) {
         WorkspaceSections.BUILT_IN + customSections.sorted() + WorkspaceSections.UNASSIGNED
@@ -233,6 +241,27 @@ fun CrewOverviewScreen(
                     )
                 }
             }
+
+            val pipelineSection = selectedSectionFilter
+                ?: workflowRunState?.sectionName
+                ?: availableSections.firstOrNull { !sectionWorkflows[it]?.pipelineBotIds.isNullOrEmpty() }
+                ?: WorkspaceSections.CODING
+
+            SectionWorkflowPipelineCard(
+                sectionName = pipelineSection,
+                workflow = sectionWorkflows[pipelineSection],
+                threads = threads,
+                customSections = customSections,
+                runningThreadIds = runningThreadIds,
+                workflowRunState = workflowRunState,
+                onSelectThread = onSelectThread,
+                onUpsertSectionWorkflow = onUpsertSectionWorkflow,
+                onRunSectionWorkflow = onRunSectionWorkflow,
+                onStopSectionWorkflow = onStopSectionWorkflow,
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .padding(bottom = 12.dp)
+            )
 
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 260.dp),
@@ -420,6 +449,20 @@ fun CrewOverviewScreen(
                                     )
                                     Text("Delegate", style = MaterialTheme.typography.labelMedium)
                                 }
+                                if (!thread.isGroup) {
+                                    OutlinedButton(
+                                        onClick = { handoffSourceBot = thread },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("crew_handoff_button_${thread.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.SwapHoriz,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp).padding(end = 4.dp)
+                                        )
+                                        Text("Handoff", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
                                 if (!thread.isGroup && thread.id != activeThreadId) {
                                     OutlinedButton(
                                         onClick = { onAskBotToReviewOrHelp(thread.id, "Review active thread and help solve blockers") },
@@ -480,6 +523,20 @@ fun CrewOverviewScreen(
                 onDelegateTask(bot.id, task)
             },
             onDismiss = { delegateTargetBot = null }
+        )
+    }
+
+    handoffSourceBot?.let { sourceBot ->
+        BotHandoffDialog(
+            sourceBot = sourceBot,
+            availableBots = threads,
+            onConfirmHandoff = { targetId, note, openAfter ->
+                onHandoffBotToBot(sourceBot.id, targetId, note, openAfter)
+                if (openAfter) {
+                    onBack()
+                }
+            },
+            onDismiss = { handoffSourceBot = null }
         )
     }
 }

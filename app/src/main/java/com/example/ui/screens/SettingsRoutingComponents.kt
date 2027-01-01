@@ -253,6 +253,20 @@ internal fun BotRoutingSectionCard(
                                                     )
                                                 }
                                             }
+                                            val stageCount = workflow?.pipelineBotIds?.size ?: 0
+                                            if (stageCount > 0) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = "$stageCount stages",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                         Text(
                                             text = "Route: $defaultRouteLabel",
@@ -616,7 +630,9 @@ fun EditSectionWorkflowDialog(
                                 sectionName = cleanedName,
                                 description = descriptionDraft.trim(),
                                 workflowInstruction = directiveDraft.trim(),
-                                defaultEndpointId = selectedEndpointId
+                                defaultEndpointId = selectedEndpointId,
+                                pipelineBotIds = workflow.pipelineBotIds,
+                                handoffPromptTemplate = workflow.handoffPromptTemplate
                             ),
                             renameTarget
                         )

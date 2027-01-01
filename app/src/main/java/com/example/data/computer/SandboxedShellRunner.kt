@@ -18,7 +18,11 @@ class SandboxedShellRunner(
 ) {
     var scriptRunner: SandboxedScriptRunner? = null
 
-    fun execute(threadId: String, rawCommand: String): ShellCommandResult {
+    fun execute(
+        threadId: String,
+        rawCommand: String,
+        customEnvVars: Map<String, String> = emptyMap()
+    ): ShellCommandResult {
         val startNs = System.nanoTime()
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) {
@@ -31,18 +35,30 @@ class SandboxedShellRunner(
             )
         }
 
+        val effectiveEnv = linkedMapOf(
+            "HOME" to "/workspace/$threadId",
+            "SHARED" to "/shared",
+            "USER" to "opencode-agent",
+            "SHELL" to "sandbox-sh",
+            "BOT_ID" to threadId
+        ).apply {
+            putAll(customEnvVars)
+        }
+
         return try {
             val (pipelinePart, redirect) = splitRedirection(trimmed)
             val stages = splitPipeStages(pipelinePart)
             var currentOutput = ""
             for (stage in stages) {
-                val tokens = tokenize(stage)
+                val expandedStage = expandEnvVars(stage, effectiveEnv)
+                val tokens = tokenize(expandedStage)
                 if (tokens.isEmpty()) continue
                 currentOutput = runSingleCommand(
                     threadId = threadId,
                     cmd = tokens.first(),
                     args = tokens.drop(1),
-                    stdin = currentOutput
+                    stdin = currentOutput,
+                    envVars = effectiveEnv
                 )
             }
             if (redirect != null) {
@@ -76,24 +92,48 @@ class SandboxedShellRunner(
         }
     }
 
+    private fun expandEnvVars(input: String, envVars: Map<String, String>): String {
+        var result = Regex("""\$\{([A-Za-z_][A-Za-z0-9_]*)\}""").replace(input) { m ->
+            envVars[m.groupValues[1]].orEmpty()
+        }
+        result = Regex("""\$([A-Za-z_][A-Za-z0-9_]*)""").replace(result) { m ->
+            envVars[m.groupValues[1]].orEmpty()
+        }
+        return result
+    }
+
     private fun runSingleCommand(
         threadId: String,
         cmd: String,
         args: List<String>,
-        stdin: String
+        stdin: String,
+        envVars: Map<String, String> = emptyMap()
     ): String = when (cmd) {
         "help" -> HELP_TEXT
         "pwd" -> "/workspace/$threadId"
         "whoami" -> "opencode-agent"
+        "id" -> "uid=1000(opencode-agent) gid=1000(sandbox) groups=1000(sandbox)"
         "uname" -> "OpenCode Bot Sandbox OS 1.0 (Android App-Private Filesystem)"
         "date" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date())
-        "env" -> listOf(
-            "HOME=/workspace/$threadId",
-            "SHARED=/shared",
-            "USER=opencode-agent",
-            "SHELL=sandbox-sh",
-            "BOT_ID=$threadId"
-        ).joinToString("\n")
+        "uptime" -> {
+            val runtime = Runtime.getRuntime()
+            val usedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)).coerceAtLeast(1)
+            val maxMb = (runtime.maxMemory() / (1024 * 1024)).coerceAtLeast(1)
+            "up sandbox-active, heap ${usedMb}M/${maxMb}M, threads=${Thread.activeCount()}"
+        }
+        "ps", "top" -> {
+            val runtime = Runtime.getRuntime()
+            val usedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)).coerceAtLeast(1)
+            val fileCount = workspace.listFiles(threadId, ".", FileScope.BOT, recursive = true).size
+            buildString {
+                appendLine("  PID USER             STAT  MEM   COMMAND")
+                appendLine(" 1001 opencode-agent   S    12M   sandbox-init --bot=$threadId")
+                appendLine(" 1014 opencode-agent   S     8M   sandbox-sh (tty0)")
+                appendLine(" 1028 opencode-agent   S    16M   python3-sandbox-vm")
+                appendLine(" 1042 opencode-agent   R   ${usedMb.toString().padStart(3)}M   agent-executor --files=$fileCount")
+            }.trimEnd()
+        }
+        "env" -> envVars.entries.joinToString("\n") { (k, v) -> "$k=$v" }
 
         "echo" -> args.joinToString(" ")
 
@@ -451,7 +491,7 @@ class SandboxedShellRunner(
                         touch, mkdir -p, rm, cp, mv, stat
               Text:     echo, grep [-i], sort [-r], uniq, base64 [-d], sha256, md5
               Scripts:  bash/sh <file|-c code>, python/python3 <file|-c code>
-              System:   pwd, whoami, uname, date, env, help
+              System:   pwd, whoami, id, uname, date, uptime, ps, top, env, help
               Syntax:   Supports pipes (|) and file redirection (> and >>)
         """.trimIndent()
     }

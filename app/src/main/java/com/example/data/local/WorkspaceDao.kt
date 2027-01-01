@@ -142,4 +142,28 @@ interface WorkspaceDao {
 
     @Query("DELETE FROM tool_execution_logs WHERE threadId = :threadId")
     suspend fun clearToolLogs(threadId: String)
+
+    // Unified global search across chats & tool logs
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE content LIKE '%' || :query || '%' ESCAPE '\'
+           OR senderName LIKE '%' || :query || '%' ESCAPE '\'
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchMessages(query: String, limit: Int = 50): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM tool_execution_logs
+        WHERE toolName LIKE '%' || :query || '%' ESCAPE '\'
+           OR summary LIKE '%' || :query || '%' ESCAPE '\'
+           OR outputPreview LIKE '%' || :query || '%' ESCAPE '\'
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchToolLogs(query: String, limit: Int = 50): List<ToolExecutionLogEntity>
 }

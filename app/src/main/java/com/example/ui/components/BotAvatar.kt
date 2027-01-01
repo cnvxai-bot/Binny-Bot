@@ -159,50 +159,44 @@ fun BotAvatar(
         (abs(raw) % 1000) / 1000f
     }
 
-    // Continuous idle breathing, bobbing, tilt & eye glancing
-    val idleClock = if (effectiveAnimated) {
-        val transition = rememberInfiniteTransition(label = "bot_avatar_idle")
-        val phase by transition.animateFloat(
+    // Continuous idle breathing, bobbing, tilt & eye glancing (States deferred to draw phase to eliminate recomposition)
+    val transition = if (effectiveAnimated) rememberInfiniteTransition(label = "bot_avatar_idle") else null
+    val phaseState = transition?.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (isThinking) 1700 else 3600,
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "bot_idle_phase"
+    )
+    val slowPhaseState = transition?.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (isThinking) 2400 else 5200,
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "bot_slow_phase"
+    )
+    val auraState = if (effectiveAnimated && isThinking) {
+        transition?.animateFloat(
             initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (isThinking) 1700 else 3600,
-                    easing = LinearEasing
-                ),
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "bot_idle_phase"
+            label = "bot_aura_pulse"
         )
-        val slowPhase by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (isThinking) 2400 else 5200,
-                    easing = LinearEasing
-                ),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "bot_slow_phase"
-        )
-        val aura = if (isThinking) {
-            val auraState by transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1500, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "bot_aura_pulse"
-            )
-            auraState
-        } else {
-            0f
-        }
-        Triple(phase + seed * (2.0 * PI).toFloat(), slowPhase + seed * 4.2f, aura)
     } else {
-        Triple(0f, 0f, 0f)
+        null
     }
 
     // Natural periodic blink
@@ -424,7 +418,9 @@ fun BotAvatar(
             .size(size)
             .then(interactionModifier)
     ) {
-        val (phase, slowPhase, auraPulse) = idleClock
+        val phase = (phaseState?.value ?: 0f) + seed * (2.0 * PI).toFloat()
+        val slowPhase = (slowPhaseState?.value ?: 0f) + seed * 4.2f
+        val auraPulse = auraState?.value ?: 0f
         val w = this.size.width
         val h = this.size.height
         val cx = w / 2f

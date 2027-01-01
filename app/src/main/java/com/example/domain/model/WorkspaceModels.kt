@@ -115,7 +115,9 @@ data class SectionWorkflow(
     val sectionName: String,
     val description: String = "",
     val workflowInstruction: String = "",
-    val defaultEndpointId: String? = null
+    val defaultEndpointId: String? = null,
+    val pipelineBotIds: List<String> = emptyList(),
+    val handoffPromptTemplate: String = ""
 )
 
 enum class EngineSource(val badgeLabel: String) {
@@ -333,3 +335,53 @@ data class StructuredTriageResult(
     val recommendedBot: String,
     val nextSteps: List<String>
 )
+enum class UnifiedSearchCategory(val label: String) {
+    ALL("All"),
+    CHATS("Chats"),
+    FILES("Files"),
+    LOGS("Tool Logs"),
+    BOTS("Bots")
+}
+
+data class SearchMessageHit(
+    val messageId: Long,
+    val threadId: String,
+    val botTitle: String,
+    val botAccentHex: Long,
+    val senderName: String,
+    val snippet: String,
+    val createdAt: Long
+)
+
+data class SearchFileHit(
+    val threadId: String,
+    val botTitle: String,
+    val scope: FileScope,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val matchedInContent: Boolean,
+    val snippet: String
+)
+
+data class SearchToolLogHit(
+    val logId: Long,
+    val threadId: String,
+    val botTitle: String,
+    val toolName: String,
+    val summary: String,
+    val outputPreview: String,
+    val isSuccess: Boolean,
+    val durationMs: Long,
+    val createdAt: Long
+)
+
+data class UnifiedSearchResults(
+    val query: String = "",
+    val botHits: List<BotThread> = emptyList(),
+    val messageHits: List<SearchMessageHit> = emptyList(),
+    val fileHits: List<SearchFileHit> = emptyList(),
+    val logHits: List<SearchToolLogHit> = emptyList()
+) {
+    val totalCount: Int
+        get() = botHits.size + messageHits.size + fileHits.size + logHits.size
+}

@@ -40,13 +40,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import com.example.ui.components.rememberWorkspaceHaptics
 import com.example.ui.components.rememberWorkspaceHaptics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -190,17 +188,27 @@ val SCRIPT_STARTER_TEMPLATES: List<ScriptTemplate> = listOf(
     )
 )
 
+private enum class ScriptConsoleTab {
+    CONSOLE,
+    ENV
+}
+
 @Composable
 internal fun ScriptConsolePanel(
     computerState: ComputerUiState,
     initialSource: String,
     initialLanguage: String,
     sourceTriggerKey: Int,
-    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean) -> Unit,
+    onRunScript: (language: String, code: String, scriptPath: String?, saveFirst: Boolean, envOverride: Map<String, String>) -> Unit,
     onSaveScript: (path: String, content: String) -> Unit,
     onLoadWorkspaceScript: (path: String, onLoaded: (String) -> Unit) -> Unit,
     onClearOutput: () -> Unit,
-    onAskBot: (String) -> Unit
+    onAskBot: (String) -> Unit,
+    botId: String = "assistant",
+    sandboxEnvVars: Map<String, String> = emptyMap(),
+    onSetSandboxEnvVar: (String, String) -> Unit = { _, _ -> },
+    onRemoveSandboxEnvVar: (String) -> Unit = {},
+    onApplySandboxEnvVars: (Map<String, String>) -> Unit = {}
 ) {
     val haptics = rememberWorkspaceHaptics()
     val workspaceColors = LocalWorkspaceColors.current
@@ -222,6 +230,8 @@ internal fun ScriptConsolePanel(
             else SCRIPT_STARTER_TEMPLATES.first().code
         )
     }
+    var activeTab by remember { mutableStateOf(ScriptConsoleTab.CONSOLE) }
+    var activePresetDialog by remember { mutableStateOf<InteractiveScriptPreset?>(null) }
     var showLoadMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(sourceTriggerKey) {
@@ -279,7 +289,7 @@ internal fun ScriptConsolePanel(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ScriptLanguageOption.entries.forEach { option ->
-                val isSelected = selectedLanguage == option
+                val isSelected = activeTab == ScriptConsoleTab.CONSOLE && selectedLanguage == option
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color(0xFF21262D),
@@ -291,6 +301,7 @@ internal fun ScriptConsolePanel(
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
+                            activeTab = ScriptConsoleTab.CONSOLE
                             selectedLanguage = option
                             val currentExt = scriptPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
                             if (option == ScriptLanguageOption.PYTHON && currentExt in setOf("sh", "bash")) {
@@ -308,6 +319,37 @@ internal fun ScriptConsolePanel(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (activeTab == ScriptConsoleTab.ENV) MaterialTheme.colorScheme.secondaryContainer else Color(0xFF21262D),
+                border = BorderStroke(
+                    1.dp,
+                    if (activeTab == ScriptConsoleTab.ENV) MaterialTheme.colorScheme.secondary else borderColor
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        activeTab = if (activeTab == ScriptConsoleTab.ENV) {
+                            ScriptConsoleTab.CONSOLE
+                        } else {
+                            ScriptConsoleTab.ENV
+                        }
+                    }
+                    .testTag("script_env_tab_button")
+            ) {
+                Text(
+                    text = "Env (${sandboxEnvVars.size})",
+                    style = MonoCodeStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (activeTab == ScriptConsoleTab.ENV) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        Color(0xFF79C0FF)
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
 
             Spacer(modifier = Modifier.weight(1f))
@@ -397,7 +439,19 @@ internal fun ScriptConsolePanel(
             }
         }
 
-        // Quick Preset Commands Row
+        if (activeTab == ScriptConsoleTab.ENV) {
+            HorizontalDivider(color = borderColor)
+            ScriptEnvManagerContent(
+                botId = botId,
+                envVars = sandboxEnvVars,
+                onSetEnvVar = onSetSandboxEnvVar,
+                onRemoveEnvVar = onRemoveSandboxEnvVar,
+                onApplyPresetEnv = onApplySandboxEnvVars
+            )
+            return@Column
+        }
+
+        // Interactive Sandbox Script Presets Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -411,27 +465,33 @@ internal fun ScriptConsolePanel(
                 style = MaterialTheme.typography.labelSmall,
                 color = mutedFg
             )
-            listOf(
-                "git status" to "git status",
-                "git diff" to "git diff",
-                "gradle check" to "./gradlew check",
-                "pip list" to "pip list",
-                "python info" to "import sys\nprint(sys.version)"
-            ).forEach { (label, cmd) ->
+            INTERACTIVE_SCRIPT_PRESETS.forEach { preset ->
                 FilterChip(
-                    selected = false,
+                    selected = scriptPath == preset.filename,
                     onClick = {
                         haptics.selectionTick()
-                        if (cmd.startsWith("import")) {
-                            selectedLanguage = ScriptLanguageOption.PYTHON
-                            scriptPath = "scripts/eval_snippet.py"
-                            codeDraft = cmd
+                        if (preset.params.isNotEmpty()) {
+                            activePresetDialog = preset
                         } else {
-                            onRunScript("bash", cmd, "shell_cmd.sh", false)
+                            selectedLanguage = preset.language
+                            scriptPath = preset.filename
+                            codeDraft = preset.code
+                            onRunScript(
+                                preset.language.id,
+                                preset.code,
+                                preset.filename,
+                                false,
+                                emptyMap()
+                            )
                         }
                     },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.height(30.dp)
+                    label = {
+                        Text(
+                            text = if (preset.params.isNotEmpty()) "${preset.title}…" else preset.title,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    modifier = Modifier.testTag("script_${preset.id}_chip")
                 )
             }
         }
@@ -535,7 +595,8 @@ internal fun ScriptConsolePanel(
                         selectedLanguage.id,
                         codeDraft,
                         scriptPath.trim().takeIf { it.isNotEmpty() },
-                        false
+                        false,
+                        emptyMap()
                     )
                 },
                 enabled = !computerState.isRunningScript && codeDraft.isNotBlank(),
@@ -667,11 +728,35 @@ internal fun ScriptConsolePanel(
             }
         }
     }
+
+    activePresetDialog?.let { preset ->
+        ScriptPresetRunnerDialog(
+            preset = preset,
+            onRunWithEnv = { chosen, params ->
+                selectedLanguage = chosen.language
+                scriptPath = chosen.filename
+                codeDraft = chosen.code
+                onRunScript(
+                    chosen.language.id,
+                    chosen.code,
+                    chosen.filename,
+                    false,
+                    params
+                )
+            },
+            onLoadIntoEditor = { chosen, params ->
+                selectedLanguage = chosen.language
+                scriptPath = chosen.filename
+                codeDraft = chosen.code
+                params.forEach { (k, v) -> onSetSandboxEnvVar(k, v) }
+            },
+            onDismiss = { activePresetDialog = null }
+        )
+    }
 }
 
 @Composable
 private fun ScriptOutputCard(entry: ScriptExecutionResult) {
-    val haptics = rememberWorkspaceHaptics()
     val workspaceColors = LocalWorkspaceColors.current
     val statusColor = if (entry.isSuccess) workspaceColors.success else MaterialTheme.colorScheme.error
     val badge = if (entry.language.equals("python", ignoreCase = true)) "PY" else "SH"

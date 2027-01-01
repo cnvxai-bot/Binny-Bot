@@ -25,7 +25,8 @@ class SandboxedScriptRunner(
         threadId: String,
         language: String,
         code: String,
-        scriptPath: String? = null
+        scriptPath: String? = null,
+        customEnvVars: Map<String, String> = emptyMap()
     ): ScriptExecutionResult {
         val startNs = System.nanoTime()
         val normLang = language.trim().lowercase(Locale.ROOT)
@@ -46,11 +47,11 @@ class SandboxedScriptRunner(
 
         return try {
             if (isBash) {
-                executeBash(threadId, code, out) {
+                executeBash(threadId, code, customEnvVars, out) {
                     if (++steps > MAX_STEPS) throw IllegalStateException("Script exceeded max step limit ($MAX_STEPS).")
                 }
             } else {
-                executePythonSubset(threadId, code, out) {
+                executePythonSubset(threadId, code, customEnvVars, out) {
                     if (++steps > MAX_STEPS) throw IllegalStateException("Script exceeded max step limit ($MAX_STEPS).")
                 }
             }
@@ -85,14 +86,18 @@ class SandboxedScriptRunner(
     private fun executeBash(
         threadId: String,
         code: String,
+        customEnvVars: Map<String, String>,
         out: StringBuilder,
         tick: () -> Unit
     ) {
         val vars = linkedMapOf(
             "HOME" to "/workspace/$threadId",
             "SHARED" to "/shared",
-            "BOT_ID" to threadId
-        )
+            "BOT_ID" to threadId,
+            "PWD" to "/workspace/$threadId"
+        ).apply {
+            putAll(customEnvVars)
+        }
         val lines = code.replace("\r\n", "\n").split('\n')
         execBashBlock(threadId, lines, 0, lines.size, vars, out, tick)
     }
@@ -166,7 +171,7 @@ class SandboxedScriptRunner(
             }
 
             val expanded = expandBashVars(threadId, raw, vars, tick)
-            val res = shellRunner.execute(threadId, expanded)
+            val res = shellRunner.execute(threadId, expanded, vars)
             if (!res.isSuccess) {
                 throw IllegalStateException("Line ${i + 1} failed: ${res.output}")
             }
@@ -272,10 +277,20 @@ class SandboxedScriptRunner(
     private fun executePythonSubset(
         threadId: String,
         code: String,
+        customEnvVars: Map<String, String>,
         out: StringBuilder,
         tick: () -> Unit
     ) {
-        val env = linkedMapOf<String, Any?>()
+        val pyEnvVars = linkedMapOf(
+            "HOME" to "/workspace/$threadId",
+            "SHARED" to "/shared",
+            "BOT_ID" to threadId
+        ).apply {
+            putAll(customEnvVars)
+        }
+        val env = linkedMapOf<String, Any?>(
+            PY_ENV_STORAGE_KEY to pyEnvVars
+        )
         val lines = code.replace("\r\n", "\n").split('\n')
         execPyBlock(threadId, lines, 0, lines.size, 0, env, out, tick)
     }
@@ -304,8 +319,8 @@ class SandboxedScriptRunner(
 
             // Allow standard helper module imports as no-ops (built-in safe equivalents)
             if (trimmed.startsWith("import ") || trimmed.startsWith("from ")) {
-                val allowed = listOf("base64", "hashlib", "re", "json", "binascii", "math")
-                val mentioned = trimmed.removePrefix("import ").removePrefix("from ").trim().substringBefore(' ')
+                val allowed = listOf("base64", "hashlib", "re", "json", "binascii", "math", "os", "sys", "time")
+                val mentioned = trimmed.removePrefix("import ").removePrefix("from ").trim().substringBefore(' ').substringBefore(',')
                 if (mentioned !in allowed) {
                     throw IllegalArgumentException(
                         "Unsupported Python import '$mentioned'. Sandbox supports: ${allowed.joinToString(", ")}."
@@ -439,7 +454,25 @@ class SandboxedScriptRunner(
         }
 
         // Common module helpers
+        @Suppress("UNCHECKED_CAST")
+        val pyEnvVars = env[PY_ENV_STORAGE_KEY] as? Map<String, String> ?: emptyMap()
         when {
+            expr == "sys.version" -> return "3.11.0 (OpenCode Sandbox VM)"
+            expr == "sys.platform" -> return "android-sandbox"
+            expr == "time.time()" -> return System.currentTimeMillis() / 1000L
+            expr == "os.environ" -> return pyEnvVars.entries.joinToString(", ", "{", "}") { (k, v) -> "'$k': '$v'" }
+            (expr.startsWith("os.getenv(") || expr.startsWith("os.environ.get(")) && expr.endsWith(")") -> {
+                val prefix = if (expr.startsWith("os.getenv(")) "os.getenv(" else "os.environ.get("
+                val args = splitTopLevelArgs(expr.removePrefix(prefix).removeSuffix(")"))
+                val key = formatPyVal(evalPyExpr(threadId, args.firstOrNull().orEmpty(), env))
+                val fallback = args.getOrNull(1)?.let { formatPyVal(evalPyExpr(threadId, it, env)) } ?: ""
+                return pyEnvVars[key] ?: fallback
+            }
+            expr.startsWith("os.environ[") && expr.endsWith("]") -> {
+                val keyExpr = expr.removePrefix("os.environ[").removeSuffix("]")
+                val key = formatPyVal(evalPyExpr(threadId, keyExpr, env))
+                return pyEnvVars[key] ?: throw IllegalArgumentException("KeyError: '$key'")
+            }
             expr.startsWith("base64.b64encode(") && expr.endsWith(")") -> {
                 val arg = evalPyExpr(threadId, expr.removePrefix("base64.b64encode(").removeSuffix(")"), env)
                 return Base64.getEncoder().encodeToString(formatPyVal(arg).toByteArray(Charsets.UTF_8))
@@ -704,6 +737,7 @@ class SandboxedScriptRunner(
         private const val MAX_STEPS = 800
         private const val MAX_LOOP_ITERS = 200
         private const val MAX_OUTPUT_CHARS = 12_000
+        private const val PY_ENV_STORAGE_KEY = "__py_sandbox_env__"
         private val BASH_ASSIGN_REGEX = Regex("""^([A-Za-z_][A-Za-z0-9_]*)=(.*)$""")
         private val PY_ASSIGN_REGEX = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$""")
         private val PY_OPEN_READ_REGEX = Regex("""^open\(([^,)]+)(?:,\s*[^)]+)?\)\.read\(\)$""")
